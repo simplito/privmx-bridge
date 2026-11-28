@@ -294,15 +294,9 @@ export class GroupService extends BaseContainerService {
         try {
             // One transaction: the genesis history entry and the initial tree must not survive a failure that
             // leaves the group itself uncreated, or the other way round.
-            const group = await this.repositoryFactory.withTransaction(async session => {
-                const repository = this.repositoryFactory.createGroupRepository(session);
-                const created = await repository.createGroup(contextId, resourceId, type, groupPubKey, user.userId, managers, users, data, publicMeta, privateMeta, keyId, policy, tree, statement, newGroupKey);
-                if (visibleTo === "context") {
-                    await repository.setVisibility(created.id, visibleTo);
-                    created.visibleTo = visibleTo;
-                }
-                return created;
-            });
+            const group = await this.repositoryFactory.withTransaction(session => this.repositoryFactory.createGroupRepository(session).createGroup(
+                contextId, resourceId, type, groupPubKey, user.userId, managers, users, data, publicMeta, privateMeta, keyId, policy, tree, statement, newGroupKey, visibleTo,
+            ));
             this.groupNotificationService.sendCreatedGroup(group);
             return group;
         }

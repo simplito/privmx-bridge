@@ -283,12 +283,13 @@ it("SECURITY: creating a group visible to the context takes the changeVisibility
         janekUser.acl = acl;
     }
     const allowed = createGroupService();
-    // A copy: the service marks the created group visible, and the shared fixture must stay as it is.
-    mock(allowed.groupRepository, "createGroup", async () => ({...group}));
+    mock(allowed.groupRepository, "createGroup", async () => group);
     mock(allowed.groupRepository, "setVisibility", async () => true);
     await create(allowed, CommitStatement.DEFAULT_RULES);
+    // In the inserted document, no second write.
     hasOneCall(allowed.groupRepository.createGroup);
-    hasOneCall(allowed.groupRepository.setVisibility);
+    assert.strictEqual(allowed.groupRepository.createGroup.mock.calls[0][15], "context");
+    hasNoCalls(allowed.groupRepository.setVisibility);
 });
 
 it("Should fail to create group as an unknown user", async () => {

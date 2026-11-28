@@ -247,7 +247,7 @@ export class GroupRepository {
         groupPubKey: types.cloud.GroupPubKey, creator: types.cloud.UserId, managers: types.cloud.UserId[], users: types.cloud.UserId[],
         data: types.group.GroupData, publicMeta: types.group.GroupData, privateMeta: types.group.GroupData,
         keyId: types.core.KeyId, policy: types.cloud.GroupRules,
-        tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement, groupKey?: types.cloud.GroupKeyEntry) {
+        tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement, groupKey?: types.cloud.GroupKeyEntry, visibleTo?: types.cloud.GroupVisibility) {
         const now = DateUtils.now();
         const firstVersion = 1 as types.group.GroupVersion;
         // Derived, not generated: the genesis statement signs only the resourceId, and clients check the id against it.
@@ -269,6 +269,7 @@ export class GroupRepository {
             privateMetaVersion: firstVersion,
             rosterVersion: firstVersion,
             policy: policy,
+            visibleTo: visibleTo,
             // A group starts at epoch 1 with an era floor of 1: there is no earlier epoch to descend to, and the
             // floor is what every later rung is measured against.
             treeVersion: TreeMath.TREE_VERSION,
@@ -609,12 +610,11 @@ export class GroupRepository {
     /**
      * Sets the visibility, only while the statement chain is where the caller's check read it: a rules or roles
      * commit landing in between (which could take the right away) moves `treeCommitSeq`, and the write then misses.
-     * A group being created passes no seq: it is written in the creation's own transaction.
      *
      * @returns false on a miss, nothing written
      */
-    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility, expectedTreeCommitSeq?: number) {
-        const filter = {_id: groupId, ...(expectedTreeCommitSeq === undefined ? {} : {treeCommitSeq: expectedTreeCommitSeq})};
+    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility, expectedTreeCommitSeq: number) {
+        const filter = {_id: groupId, treeCommitSeq: expectedTreeCommitSeq};
         const result = await this.repository.collection.updateOne(filter as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
         return result.matchedCount > 0;
     }
