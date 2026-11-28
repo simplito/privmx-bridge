@@ -743,12 +743,12 @@ function createEpochRepository(groups: db.group.Group[]) {
     return {repository, projections};
 }
 
-it("getKeyVersions reads three fields, not the documents", async () => {
+it("getKeyVersions reads four fields (getKeyHeads'), not the documents", async () => {
     const {repository, projections} = createEpochRepository(TWO_GROUPS);
     const epochs = await repository.getKeyVersions(contextId, [engineeringId, legalId]);
     assert.deepStrictEqual(epochs.get(engineeringId), EPOCH);
     assert.deepStrictEqual(epochs.get(legalId), EPOCH);
-    assert.deepStrictEqual(projections, [{contextId: 1, keyVersion: 1}], "`_id` comes along on its own");
+    assert.deepStrictEqual(projections, [{contextId: 1, keyVersion: 1, groupPubKey: 1}], "`_id` comes along on its own");
 });
 
 it("getGroupsOfUser reads only the ids: it runs on every container call, and a document carries every roster", async () => {

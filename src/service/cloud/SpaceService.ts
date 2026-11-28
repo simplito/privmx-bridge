@@ -31,6 +31,7 @@ import { Config } from "../../cluster/common/ConfigUtils";
 import { LadderMath } from "./keytree/LadderMath";
 import { LadderArchive } from "./keytree/LadderArchive";
 import { Reservations } from "./Reservations";
+import { GroupRepository } from "./GroupRepository";
 import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel, SpaceGetStatementsModel, SpaceRemoveRecipientsModel, SpaceUpdateMetaModel } from "../../api/main/context/ContextApiTypes";
 
 type Caller = {userId: types.cloud.UserId, pubKey: types.cloud.UserPubKey, ownGroupIds: types.group.GroupId[]};
@@ -503,7 +504,7 @@ export class SpaceService extends BaseContainerService {
             throw new AppException("SPACE_LAST_MANAGER");
         }
         const heads = await this.repositoryFactory.createGroupRepository().getKeyHeads(space.contextId, staying.map(g => g.groupId));
-        const groupEpochs: GroupEpochs = new Map([...heads].map(([id, head]) => [id, head.keyVersion]));
+        const groupEpochs = GroupRepository.epochsOf(heads);
         const keyVersion = space.keyVersion + 1;
         SpaceService.assertKeysCover(model.keys, [...staying, ...users], keyVersion, groupEpochs);
         SpaceService.assertRungs(model.rungs, keyVersion);
@@ -636,7 +637,7 @@ export class SpaceService extends BaseContainerService {
         const groupRepository = this.repositoryFactory.createGroupRepository();
         await groupRepository.checkGroupsExistence(contextId, groupIds);
         const heads = await groupRepository.getKeyHeads(contextId, groupIds);
-        const groupEpochs: GroupEpochs = new Map([...heads].map(([id, head]) => [id, head.keyVersion]));
+        const groupEpochs = GroupRepository.epochsOf(heads);
         const groups = recipients.flatMap(r => "groupId" in r ? [{groupId: r.groupId, role: r.role, groupKeyVersion: heads.get(r.groupId)!.keyVersion, groupPubKey: heads.get(r.groupId)!.groupPubKey}] : []);
         return {groups, users, groupEpochs};
     }

@@ -30,16 +30,26 @@ export class SpaceNotificationService {
     ) {
     }
     
-    /** The same event for the application's backend, on its `space` channel. Without `solution`, nothing is sent once the context is gone. */
-    private async sendToBackend(contextId: types.context.ContextId, event: SpaceNotifyEvent, solution?: types.cloud.SolutionId) {
-        solution ??= (await this.repositoryFactory.createContextRepository().get(contextId))?.solution;
-        if (solution) {
-            this.webSocketPlainSender.sendToPlainUsers(solution, event);
-        }
-    }
+    private static readonly CHANNELS = {
+        spaceCreated: "context/spaces/create", spaceUpdated: "context/spaces/update", spaceDeleted: "context/spaces/delete",
+    } as const;
     
-    private safe(errorMessage: string, func: () => Promise<void>) {
-        this.jobService.addJob(func, "Error " + errorMessage);
+    /**
+     * One event, to the space's recipients on `context/spaces/<channel>` and to the application's backend on its
+     * `space` channel. Without `solution`, the backend is told nothing once the context is gone.
+     * @param also recipients no longer in the space, told once more so their clients can let go.
+     */
+    private send(space: db.space.SpaceNotice, type: "spaceCreated"|"spaceUpdated"|"spaceDeleted", data: contextApi.SpaceChangedEventData|contextApi.SpaceDeletedEventData,
+        also: {users?: types.cloud.UserId[], groups?: types.group.GroupId[], solution?: types.cloud.SolutionId} = {}) {
+        this.jobService.addJob(async () => {
+            const timestamp = DateUtils.now();
+            const solution = also.solution ?? (await this.repositoryFactory.createContextRepository().get(space.contextId))?.solution;
+            if (solution) {
+                this.webSocketPlainSender.sendToPlainUsers(solution, {channel: "space", type, data, timestamp} as SpaceNotifyEvent);
+            }
+            this.webSocketSender.sendCloudEventAtChannel(await this.recipientKeys(space, also.users, also.groups),
+                {contextId: space.contextId, containerId: space.id, channel: SpaceNotificationService.CHANNELS[type] as types.core.WsChannelName}, {channel: "context", type, data, timestamp});
+        }, "Error " + type);
     }
     
     /** Every recipient: the users the space names and the members of the groups it names. */
@@ -62,44 +72,23 @@ export class SpaceNotificationService {
     }
     
     sendCreatedSpace(space: db.space.Space) {
-        this.safe("spaceCreated", async () => {
-            await this.sendToBackend(space.contextId, {channel: "space", type: "spaceCreated", data: this.changedData(space, "created"), timestamp: DateUtils.now()});
-            this.webSocketSender.sendCloudEventAtChannel<contextApi.SpaceCreatedEvent>(
-                await this.recipientKeys(space),
-                {contextId: space.contextId, containerId: space.id, channel: "context/spaces/create" as types.core.WsChannelName},
-                {channel: "context", type: "spaceCreated", data: this.changedData(space, "created"), timestamp: DateUtils.now()},
-            );
-        });
+        this.send(space, "spaceCreated", this.changedData(space, "created"));
     }
     
     /** @param alsoUsers and @param alsoGroups recipients no longer in the space, told once more so their clients can let go. */
     sendUpdatedSpace(space: db.space.SpaceNotice, changeKind: contextApi.SpaceChangeKind, alsoUsers: types.cloud.UserId[] = [], alsoGroups: types.group.GroupId[] = []) {
-        this.safe("spaceUpdated", async () => {
-            await this.sendToBackend(space.contextId, {channel: "space", type: "spaceUpdated", data: this.changedData(space, changeKind), timestamp: DateUtils.now()});
-            this.webSocketSender.sendCloudEventAtChannel<contextApi.SpaceUpdatedEvent>(
-                await this.recipientKeys(space, alsoUsers, alsoGroups),
-                {contextId: space.contextId, containerId: space.id, channel: "context/spaces/update" as types.core.WsChannelName},
-                {channel: "context", type: "spaceUpdated", data: this.changedData(space, changeKind), timestamp: DateUtils.now()},
-            );
-        });
+        this.send(space, "spaceUpdated", this.changedData(space, changeKind), {users: alsoUsers, groups: alsoGroups});
     }
     
     /** A recipient group moved to a new epoch: every space that names it now holds a stale key. */
     sendKeyStaleOfGroup(groupId: types.group.GroupId) {
-        this.safe("spaceKeyStale", async () => {
+        this.jobService.addJob(async () => {
             await this.repositoryFactory.createSpaceRepository().forEachByGroup(groupId, space => this.sendUpdatedSpace(space, "keyStale"));
-        });
+        }, "Error spaceKeyStale");
     }
     
     /** @param solution the context's, when the context is already deleted. */
     sendDeletedSpace(space: db.space.SpaceNotice, solution?: types.cloud.SolutionId) {
-        this.safe("spaceDeleted", async () => {
-            await this.sendToBackend(space.contextId, {channel: "space", type: "spaceDeleted", data: {spaceId: space.id, contextId: space.contextId}, timestamp: DateUtils.now()}, solution);
-            this.webSocketSender.sendCloudEventAtChannel<contextApi.SpaceDeletedEvent>(
-                await this.recipientKeys(space),
-                {contextId: space.contextId, containerId: space.id, channel: "context/spaces/delete" as types.core.WsChannelName},
-                {channel: "context", type: "spaceDeleted", data: {spaceId: space.id, contextId: space.contextId}, timestamp: DateUtils.now()},
-            );
-        });
+        this.send(space, "spaceDeleted", {spaceId: space.id, contextId: space.contextId}, {solution});
     }
 }

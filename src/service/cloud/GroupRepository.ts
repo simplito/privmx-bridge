@@ -657,24 +657,19 @@ export class GroupRepository {
         return map;
     }
     
+    /** The epochs of `getKeyHeads`' result alone. */
+    static epochsOf(heads: Map<types.group.GroupId, {keyVersion: number}>): Map<types.group.GroupId, number> {
+        return new Map([...heads].map(([id, head]) => [id, head.keyVersion]));
+    }
+    
     /**
      * Current epoch of each of the given groups, keyed by id; groups outside `contextId` or missing are absent.
      *
-     * Projected, because this runs on every container read and every item write into a group-granted container.
-     * Reading whole documents would drag the rosters and `leafAssignment` along to answer one comparison.
+     * Projected (`getKeyHeads`), because this runs on every container read and every item write into a
+     * group-granted container. Reading whole documents would drag the rosters and `leafAssignment` along.
      */
     async getKeyVersions(contextId: types.context.ContextId, groupIds: types.group.GroupId[]): Promise<Map<types.group.GroupId, number>> {
-        if (groupIds.length === 0) {
-            return new Map();
-        }
-        const groups = await this.repository.getMultiProjected<db.group.GroupEpochFields>(Utils.unique(groupIds), GroupRepository.EPOCH_PROJECTION);
-        const map = new Map<types.group.GroupId, number>();
-        for (const g of groups) {
-            if (g.contextId === contextId) {
-                map.set(g.id, g.keyVersion);
-            }
-        }
-        return map;
+        return GroupRepository.epochsOf(await this.getKeyHeads(contextId, groupIds));
     }
     
     /**
