@@ -1104,9 +1104,13 @@ export class GroupService extends BaseContainerService {
     /**
      * A group written under the earlier layout has no record of which commit set each node (`setBy`), which a
      * removal needs to blank everything a leaver could know, and one written before commit statements has no chain
-     * to extend; no commit makes either sound, so none is accepted. Those groups are recreated, not migrated.
+     * to extend; no commit makes either sound, so none is accepted. Those groups are recreated, not migrated. A group
+     * from Bridge 3.1.0 has neither and no rules either, and is told so first.
      */
     private assertTreeCommitsSupported(group: db.group.Group) {
+        if (!CommitStatement.isRules(group.policy)) {
+            throw new AppException("GROUP_RULES_UNSUPPORTED");
+        }
         if (group.treeVersion !== TreeMath.TREE_VERSION || group.treeCommitSeq === undefined) {
             throw new AppException("GROUP_TREE_INVALID", [{kind: "UNSUPPORTED_TREE_VERSION", treeVersion: group.treeVersion ?? null}]);
         }
@@ -1420,7 +1424,7 @@ class Reservations {
 
 /** The parts of an expected statement that differ per operation; the rest is derived from them. */
 type StatementExpectation = Omit<ExpectedStatement, "treeVersion"|"rosterHash"|"policyHash"|"committer"|"committerPubKey"|"committerSeat">
-    & {users: types.cloud.UserId[], managers: types.cloud.UserId[], policy: types.cloud.GroupRules, creator: types.cloud.UserId};
+    & {users: types.cloud.UserId[], managers: types.cloud.UserId[], policy: db.group.Group["policy"], creator: types.cloud.UserId};
 
 /**
  * A group's rules are its own, signed ones (`types.cloud.GroupRules`, `CommitStatement.rulesHash`), never the

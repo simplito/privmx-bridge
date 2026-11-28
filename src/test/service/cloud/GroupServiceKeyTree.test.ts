@@ -2083,3 +2083,22 @@ it("a group whose stored policy is not a rules object is refused with a typed er
     hasNoCalls(groupRepository.removeMembersWithTransition);
     hasNoCalls(groupRepository.generateNewGroupKey);
 });
+
+it("a group stored by Bridge 3.1.0 is refused with GROUP_RULES_UNSUPPORTED on every tree operation, not GROUP_TREE_INVALID", async () => {
+    // The 3.1.0 document (`git show 3.1.0:src/db/Model.ts`): no `treeVersion`, no `treeCommitSeq`, a `ContainerPolicy`.
+    const old = treeBackedGroup({
+        treeVersion: undefined, treeCommitSeq: undefined, archivePrunedBelow: 2,
+        policy: {update: "manager", updatePolicy: "manager"} as types.cloud.ContainerPolicy,
+    } as Partial<TreeGroup>);
+    const {groupService, groupRepository} = createGroupService(old);
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.selfUpdate(aliceCloudUser, selfUpdateModel(old, alice)));
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.addMembers(janekCloudUser, additionModel(old, 4)));
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.removeMembers(janekCloudUser, removalModel(old, 2)));
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.generateNewGroupKey(janekCloudUser, rotationModel(old)));
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.updatePolicy(janekCloudUser, policyModel(old, CommitStatement.DEFAULT_RULES)));
+    hasNoCalls(groupRepository.selfUpdateWithTransition);
+    hasNoCalls(groupRepository.addMembersWithTransition);
+    hasNoCalls(groupRepository.removeMembersWithTransition);
+    hasNoCalls(groupRepository.generateNewGroupKey);
+    hasNoCalls(groupRepository.updatePolicyWithStatement);
+});

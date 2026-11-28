@@ -101,8 +101,9 @@ export class CommitStatement {
      * `PH`: what every statement signs of the group's rules, and the creator. `H("pmx-group-rules-v1\0" ||
      * lp(creator) || lp(addMembers) || lp(removeMembers) || lp(replaceMemberKeys) || lp(changeRoles) ||
      * lp(changeRules) || lp(changeVisibility) || lp(editPublicMeta) || lp(editPrivateMeta))`. The creator holds no privilege; it is bound so a genesis cannot be replayed as another's.
+     * Anything but rules (a 3.1.0 group's policy) is refused with `GROUP_RULES_UNSUPPORTED`.
      */
-    static rulesHash(rules: types.cloud.GroupRules, creator: types.cloud.UserId): Buffer {
+    static rulesHash(rules: unknown, creator: types.cloud.UserId): Buffer {
         if (!CommitStatement.isRules(rules)) {
             throw new AppException("GROUP_RULES_UNSUPPORTED");
         }
@@ -243,7 +244,7 @@ export class CommitStatement {
      */
     static checkStoredState(
         group: {treeCommitSeq?: number, keyVersion: number, groupPubKey: types.cloud.GroupPubKey, rosterVersion: number,
-            users: string[], managers: string[], creator: types.cloud.UserId, policy: types.cloud.GroupRules},
+            users: string[], managers: string[], creator: types.cloud.UserId, policy?: unknown},
         tree: types.cloud.GroupTreeState,
         statements: Map<number, types.cloud.GroupTreeCommitStatement>,
     ): string[] {
