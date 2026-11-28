@@ -435,7 +435,7 @@ export interface GroupUpdatePrivateMetaModel {
 export interface GroupUpdatePolicyModel {
     id: types.group.GroupId;
     /** The policy commit statement: `op: "policy"`, everything but `policyHash` unchanged, and the new rules in
-     *  `commit.policy`, all nine. */
+     *  `commit.policy`, all eight. */
     commit: types.cloud.GroupTreeCommitStatement;
     /** Current epoch (CAS). */
     expectedKeyVersion: number;
@@ -810,6 +810,7 @@ export interface SpaceInfo {
     /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of that epoch. */
     groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number; groupPubKey: types.cloud.GroupPubKey}[];
     users: {userId: types.cloud.UserId; pubKey: types.cloud.UserPubKey; role: types.cloud.ContainerRole}[];
+    /** The client's id of the current key version's key. */
     keyId: types.core.KeyId;
     keyVersion: number;
     /** The seq of `statement`. */
@@ -834,6 +835,7 @@ export interface SpaceCreateModel {
     /** The space's id follows from it, as a group's does: a random uuid, or 64 hex digits of a digest. */
     resourceId: types.core.ClientResourceId;
     recipients: types.cloud.SpaceRecipient[];
+    /** The client's id of key version 1's key. */
     keyId: types.core.KeyId;
     /** Key version 1, one entry per recipient. */
     keys: types.cloud.SpaceKeyEntry[];
@@ -915,12 +917,15 @@ export interface SpaceAddRecipientsModel {
     recipients: types.cloud.SpaceRecipient[];
     /** The current key version only, one entry per new recipient: older versions are reached down the rungs. */
     keys: types.cloud.SpaceKeyEntry[];
-    /** The next statement, op `add`: the recipients before, unchanged, and the new ones; the key version and `keyCommit` stay. */
+    /** The next statement, op `add`: `addedGroups` (each at its current epoch and key) and `addedUsers` name the new
+     *  recipients and nothing else changes; `rosterHash` binds the whole roster after it; the key version and
+     *  `keyCommit` stay. */
     statement: types.cloud.SpaceStatement;
 }
 
 export interface SpaceRotateKeyModel {
     id: types.space.SpaceId;
+    /** The client's id of the new key version's key. */
     keyId: types.core.KeyId;
     /** The next key version, one entry per recipient that stays. A removed recipient's wraps are deleted; the
      *  wraps of older versions stay unless the rotation asks to `prune`. */
@@ -928,7 +933,8 @@ export interface SpaceRotateKeyModel {
     /** The rungs of the next key version v: exactly one to each target of `LadderMath.rungSpansFor(v, 1)` — the unit
      *  rung v -> v-1 and the aligned skips v -> v-2^j (v=2: [1]; v=4: [3,2]; v=8: [7,6,4]), each
      *  `AES-256-GCM(K_v, iv, K_t, aad = "pmx-space-rung\0" || lp(spaceId) || u64be(v) || u64be(t))`, exactly 60 bytes
-     *  once decoded (`iv || ciphertext || tag`, as are repair rungs). Anything else is refused with `SPACE_KEYS_INVALID`. */
+     *  once decoded (`iv || ciphertext || tag`, as are repair rungs). Another size is refused with `INVALID_PARAMS`,
+     *  another set of rungs with `SPACE_KEYS_INVALID`. */
     rungs: types.cloud.SpaceRung[];
     expectedKeyVersion: number;
     /** Delete every recipient's wraps of the versions below the new one, and set the space's `keysPrunedBelow` to the
@@ -942,12 +948,16 @@ export interface SpaceRotateKeyModel {
      *  `rungs` at most 64. Only with a statement in a manager's standing (else `SPACE_STATEMENT_INVALID`); a span
      *  already full, a span that is no canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
     repairRungs?: types.cloud.SpaceRung[];
-    /** The next statement, op `rotate` (or `remove`): whoever stays, each group at its current epoch and key, at the new key version. */
+    /** The next statement at the new key version, op `rotate` (or `remove`): `removedGroups`/`removedUsers` name who
+     *  leaves (only on `remove`), `refreshedGroups` every staying group the new key is wrapped to at a newer epoch
+     *  (with its key), and `rosterHash` binds the whole roster after it. */
     statement: types.cloud.SpaceStatement;
 }
 
 export interface SpaceRemoveRecipientsModel extends SpaceRotateKeyModel {
+    /** Recipient groups to remove; their wraps are deleted. At least one group or user. */
     groups?: types.group.GroupId[];
+    /** Recipient users to remove; their wraps are deleted. At least one group or user. */
     users?: types.cloud.UserId[];
 }
 

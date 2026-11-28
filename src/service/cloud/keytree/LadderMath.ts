@@ -100,8 +100,8 @@ export class LadderMath {
      * Plans a descent from `from` down to `to`, greedily taking the largest jump that does not overshoot. For
      * an aligned rung set this is optimal and needs no shortest-path search.
      *
-     * @returns the ordered rungs to unwrap, or `null` when the target is unreachable (a gap, a pruned range,
-     *          or an era floor in the way)
+     * @returns the ordered rungs to unwrap, or `null` when the target is unreachable (a gap or an era
+     *          floor in the way)
      */
     static planDescent(from: number, to: number, available: RungSpan[]): RungSpan[] | null {
         LadderMath.assertEpoch(from, "from");

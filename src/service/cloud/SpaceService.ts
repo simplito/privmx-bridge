@@ -57,8 +57,8 @@ export class SpaceService extends BaseContainerService {
     /** Key versions per `spaceGetKeyArchive` page when the caller names no limit. */
     static readonly RUNG_PAGE = 256;
     /**
-     * Rows of each kind (rungs, wraps) one archive page carries at most, ~5 KB each at worst. A page ends before the
-     * first version that would go past it. Above what one version can hold — at most `MAX_RUNGS_PER_SPAN` rungs on
+     * Rows of each kind (rungs, wraps) one archive page carries at most: a rung is 60 bytes, a wrap ~5 KB at worst.
+     * A page ends before the first version that would go past it. Above what one version can hold — at most `MAX_RUNGS_PER_SPAN` rungs on
      * each of its ~33 spans, and one wrap per recipient — so a page always takes at least its first version whole.
      */
     static readonly ARCHIVE_PAGE_ROWS = 1024;

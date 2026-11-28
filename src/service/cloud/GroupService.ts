@@ -940,7 +940,7 @@ export class GroupService extends BaseContainerService {
         }
         // The roster plane's precondition, checked first because it is the cheaper answer: the caller can
         // re-read and re-plan without adopting a new epoch. Only the operations that write a roster entry pass
-        // one — a cut or a prune touches neither plane's counter, so a concurrent addition is no conflict.
+        // one — a self-update touches neither plane's counter, so a concurrent addition is no conflict.
         if (expectedRosterVersion !== undefined && group.rosterVersion !== expectedRosterVersion) {
             await this.checkCanRead(cloudUser, group);
             throw new AppException("GROUP_ROSTER_VERSION_MISMATCH", {rosterVersion: group.rosterVersion, expected: expectedRosterVersion});
@@ -1444,7 +1444,7 @@ class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
     /** Whether the group's own `rule` lets the caller act, and the context does not veto it. */
     allows(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, rule: keyof types.cloud.GroupRules) {
         if (!CommitStatement.isRules(group.policy)) {
-            // A group stored before the rules format: refused, typed, until it is migrated or recreated.
+            // A group stored before the rules format: refused, typed, until it is recreated.
             throw new AppException("GROUP_RULES_UNSUPPORTED");
         }
         const isManager = group.managers.includes(user.userId);

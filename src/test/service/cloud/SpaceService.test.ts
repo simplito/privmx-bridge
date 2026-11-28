@@ -490,7 +490,7 @@ describe("a space's rungs are append-only, several per span", () => {
     });
 });
 
-describe("a rotation's wraps replace the older versions'", () => {
+describe("a pruning rotation deletes the older versions' wraps", () => {
     it("deletes every wrap below the new version, whoever it was for", async () => {
         const deleted: unknown[] = [];
         const keys = {collection: {deleteMany: async (filter: unknown) => deleted.push(filter)}, getOptions: () => ({})};
