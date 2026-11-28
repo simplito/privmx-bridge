@@ -606,8 +606,6 @@ export class GroupRepository {
         return {...oldGroup, ...changes};
     }
     
-    /** Sets who beside the members may read the group's identity key, roster and statements. Touches nothing a
-     *  statement signs, so it moves no counter and needs no CAS. */
     /**
      * Sets the visibility, only while the statement chain is where the caller's check read it: a rules or roles
      * commit landing in between (which could take the right away) moves `treeCommitSeq`, and the write then misses.

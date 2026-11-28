@@ -20,10 +20,6 @@ export class ContextApiValidator extends BaseValidator {
     static readonly MAX_ARCHIVE_SPANS = 128;
     /** keyIds, and grant keys, per `groupGetEpochKeys` call. */
     static readonly MAX_EPOCH_KEY_LOOKUPS = 32;
-    /** Wrapped keys per space call: one key version's entries, one per recipient. */
-    static readonly MAX_SPACE_KEY_ENTRIES = SpaceService.MAX_RECIPIENTS;
-    /** Rungs per rotation: `LadderMath.rungSpansFor` owes at most 32 below 2^32 versions. */
-    static readonly MAX_SPACE_RUNGS = SpaceService.MAX_REQUEST_RUNGS;
     
     constructor(
         private tv: TypesValidator,
@@ -270,7 +266,7 @@ export class ContextApiValidator extends BaseValidator {
             viaSignature: this.builder.createOneOf([this.builder.createConst(""), signature]),
         });
         const spaceRecipients = this.builder.createListWithRangeLength(spaceRecipient, 1, SpaceService.MAX_RECIPIENTS);
-        const spaceKeys = this.builder.createListWithRangeLength(spaceKeyEntry, 1, ContextApiValidator.MAX_SPACE_KEY_ENTRIES);
+        const spaceKeys = this.builder.createListWithRangeLength(spaceKeyEntry, 1, SpaceService.MAX_RECIPIENTS);
         const spaceId = this.builder.createObject({id: this.tv.spaceId});
         this.registerMethod("spaceCreate", this.builder.createObject({
             contextId: this.tv.cloudContextId,
@@ -309,9 +305,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             keys: spaceKeys,
             // The ladder rules are a group's (`LadderMath.validateRungSubmission`), the data exactly one sealed key.
-            rungs: this.builder.createListWithMaxLength(this.tv.spaceRung, ContextApiValidator.MAX_SPACE_RUNGS),
+            rungs: this.builder.createListWithMaxLength(this.tv.spaceRung, SpaceService.MAX_REQUEST_RUNGS),
             // Counted with `rungs` against the same cap by the service (`SpaceService.assertRepairs`).
-            repairRungs: this.builder.optional(this.builder.createListWithMaxLength(this.tv.spaceRung, ContextApiValidator.MAX_SPACE_RUNGS)),
+            repairRungs: this.builder.optional(this.builder.createListWithMaxLength(this.tv.spaceRung, SpaceService.MAX_REQUEST_RUNGS)),
             prune: this.builder.optional(this.builder.bool),
             expectedKeyVersion: this.builder.min(this.builder.int, 1),
             statement: spaceStatement,

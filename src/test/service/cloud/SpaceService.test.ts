@@ -339,7 +339,7 @@ describe("an archive page is capped by rows, and carries whole versions only", (
     const N = SpaceService.ARCHIVE_PAGE_ROWS;
     
     it("leaves a page under the cap as it is", () => {
-        const page = SpaceService.capArchivePage({upTo: 9, next: 10}, [rung(2), rung(3)], [wrap(2)]);
+        const page = SpaceService.capArchivePage(10, [rung(2), rung(3)], [wrap(2)]);
         assert.deepStrictEqual([page.rungs.length, page.keys.length, page.nextKeyVersion], [2, 1, 10]);
     });
     
@@ -347,14 +347,14 @@ describe("an archive page is capped by rows, and carries whole versions only", (
         // N + 1 rungs read: versions 2.. with 4 rungs each, so row N falls inside a version that is dropped whole.
         const rungs = Array.from({length: N + 1}, (_, i) => rung(2 + Math.floor(i / 4), 1));
         const cut = rungs[N].atKeyVersion;
-        const page = SpaceService.capArchivePage({upTo: 1000, next: undefined}, rungs, [wrap(2), wrap(cut)]);
+        const page = SpaceService.capArchivePage(undefined, rungs, [wrap(2), wrap(cut)]);
         assert.strictEqual(page.nextKeyVersion, cut);
         assert.ok(page.rungs.every(r => r.atKeyVersion < cut) && page.rungs.length <= N);
         assert.strictEqual(page.rungs.length, rungs.filter(r => r.atKeyVersion < cut).length, "every rung of the versions kept");
         assert.deepStrictEqual(page.keys, [wrap(2)], "the wraps end at the same version");
         // Wraps past the cap cut the page too, at the lower of the two cuts.
         const keys = Array.from({length: N + 1}, (_, i) => wrap(2 + Math.floor(i / 100)));
-        const byKeys = SpaceService.capArchivePage({upTo: 1000}, [rung(2), rung(50)], keys);
+        const byKeys = SpaceService.capArchivePage(undefined, [rung(2), rung(50)], keys);
         assert.strictEqual(byKeys.nextKeyVersion, keys[N].keyVersion);
         assert.deepStrictEqual(byKeys.rungs, [rung(2)]);
     });
@@ -472,14 +472,13 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
         assert.ok(!done.some(x => x.startsWith("insertRungs")));
     });
     
-    it("SECURITY: a repair has to be one canonical span below the new version, once, with data, within the rung cap", () => {
+    it("SECURITY: a repair has to be one canonical span below the new version, once, within the rung cap (its data is the validator's)", () => {
         SpaceService.assertRepairs([repair(4, 3), repair(4, 2), repair(2, 1), repair(3, 2)], 5, 1);
         refused(() => SpaceService.assertRepairs([repair(5, 4)], 5, 1));
         refused(() => SpaceService.assertRepairs([repair(6, 5)], 5, 1));
         refused(() => SpaceService.assertRepairs([repair(4, 1)], 5, 1));
         refused(() => SpaceService.assertRepairs([repair(3, 4)], 5, 1));
         refused(() => SpaceService.assertRepairs([repair(4, 3), repair(4, 3)], 5, 1));
-        refused(() => SpaceService.assertRepairs([{...repair(4, 3), data: "" as types.core.Base64}], 5, 1));
         const many = Array.from({length: 60}, (_, i) => repair(i + 2, i + 1));
         SpaceService.assertRepairs(many.slice(0, 63), 100, 1);
         refused(() => SpaceService.assertRepairs(many.slice(0, 60), 100, 5));

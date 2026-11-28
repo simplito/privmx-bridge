@@ -762,7 +762,7 @@ it("ContextApiValidator.spaceRotateKey takes the rungs of the new version, each 
     expect(valid(Array.from({length: 65}, () => rung()))).toBe(false);
     expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([]), rungs: undefined})).success).toBe(false);
     // SECURITY: anything but one sealed key is storage spent, never a rung (a number, an array, a 60-long object too).
-    for (const data of ["AAAA", Buffer.alloc(59).toString("base64"), Buffer.alloc(61).toString("base64"), 60, [], {length: 60}]) {
+    for (const data of ["", "AAAA", Buffer.alloc(59).toString("base64"), Buffer.alloc(61).toString("base64"), 60, [], {length: 60}]) {
         expect(valid([rung(data)])).toBe(false);
         expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([rung()]), repairRungs: [rung(data)]})).success).toBe(false);
     }

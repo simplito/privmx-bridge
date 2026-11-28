@@ -691,12 +691,6 @@ export class GroupService extends BaseContainerService {
                     throw new AppException("INVALID_PARAMS", `user '${userId}' is not a member`);
                 }
             }
-            // Counted over the distinct roster rather than `users.length + managers.length`: somebody on both
-            // lists would otherwise be counted twice, and a batch can empty the group in one call.
-            const remaining = Utils.uniqueFromArrays(oldGroup.users, oldGroup.managers).filter(u => !leaving.has(u));
-            if (remaining.length < 1) {
-                throw new AppException("INVALID_PARAMS", "cannot remove the last member of a group");
-            }
             // A removal advances the epoch, so it is rate-limited — but in its own budget, never the rotations':
             // a member who can rotate must not be able to spend the allowance that would remove them. One batch
             // is one epoch, so it is charged once however many members it removes.
@@ -1189,6 +1183,17 @@ export class GroupService extends BaseContainerService {
     }
     
     /**
+     * A group that has managers keeps at least one: with none, whatever only a manager may do (the policy, the
+     * visibility, as a rule the roster) can never be done again, and nobody can undo that. A group created with
+     * no manager at all is left alone - that is a roster frozen on purpose.
+     */
+    static assertKeepsAManager(before: types.cloud.UserId[], after: types.cloud.UserId[]) {
+        if (before.length > 0 && after.length === 0) {
+            throw new AppException("GROUP_LAST_MANAGER");
+        }
+    }
+    
+    /**
      * Every budget is per member and per kind, each `maxGroupRotationsPerHour` an hour. A shared one would let
      * whoever spends it fastest lock everybody else out — a member allowed to rotate could keep the group's
      * allowance empty and with it every removal, its own included. Per member, epoch churn is bounded by the
@@ -1200,17 +1205,6 @@ export class GroupService extends BaseContainerService {
      * policy commits; `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
      * bridge refused after hashing the tree, `stale` lost races (`chargingRefusals`).
      */
-    /**
-     * A group that has managers keeps at least one: with none, whatever only a manager may do (the policy, the
-     * visibility, as a rule the roster) can never be done again, and nobody can undo that. A group created with
-     * no manager at all is left alone - that is a roster frozen on purpose.
-     */
-    static assertKeepsAManager(before: types.cloud.UserId[], after: types.cloud.UserId[]) {
-        if (before.length > 0 && after.length === 0) {
-            throw new AppException("GROUP_LAST_MANAGER");
-        }
-    }
-    
     private static rateLimitKey(budget: "rotate"|"rotateBurst"|"remove"|"selfUpdate"|"repair"|"policy"|"refused"|"stale", groupId: types.group.GroupId, userId: types.cloud.UserId): string {
         return `${budget}|${groupId}|${userId}`;
     }
@@ -1378,7 +1372,7 @@ class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
             throw new AppException("GROUP_RULES_UNSUPPORTED");
         }
         const isManager = group.managers.includes(user.userId);
-        const who = group.policy?.[rule];
+        const who = group.policy[rule];
         const ruled = who === "members" ? isManager || group.users.includes(user.userId) : who === "managers" && isManager;
         return ruled && this.contextAllows(user, context, group, GroupPolicy.VETO[rule]);
     }

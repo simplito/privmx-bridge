@@ -169,17 +169,11 @@ export class SpaceService extends BaseContainerService {
      * of each kind, sorted by version), so every version a page carries is whole and `nextKeyVersion` resumes there.
      */
     static capArchivePage<R extends {atKeyVersion: number}, K extends {keyVersion: number}>(
-        page: {upTo: number, next?: number}, rungs: R[], keys: K[],
+        next: number|undefined, rungs: R[], keys: K[],
     ): {rungs: R[], keys: K[], nextKeyVersion?: number} {
-        const cuts = [
-            ...(rungs.length > SpaceService.ARCHIVE_PAGE_ROWS ? [rungs[SpaceService.ARCHIVE_PAGE_ROWS].atKeyVersion] : []),
-            ...(keys.length > SpaceService.ARCHIVE_PAGE_ROWS ? [keys[SpaceService.ARCHIVE_PAGE_ROWS].keyVersion] : []),
-        ];
-        if (cuts.length === 0) {
-            return {rungs, keys, nextKeyVersion: page.next};
-        }
-        const cut = Math.min(...cuts);
-        return {rungs: rungs.filter(r => r.atKeyVersion < cut), keys: keys.filter(k => k.keyVersion < cut), nextKeyVersion: cut};
+        const N = SpaceService.ARCHIVE_PAGE_ROWS;
+        const cut = Math.min(rungs[N]?.atKeyVersion ?? Infinity, keys[N]?.keyVersion ?? Infinity);
+        return {rungs: rungs.filter(r => r.atKeyVersion < cut), keys: keys.filter(k => k.keyVersion < cut), nextKeyVersion: cut === Infinity ? next : cut};
     }
     
     /**
@@ -195,7 +189,7 @@ export class SpaceService extends BaseContainerService {
     
     /**
      * Repair rungs: each one more rung for a canonical span of a version below the new one (`LadderMath.rungSpansFor(at, 1)`),
-     * at most one per span in a request, with data, and together with the rotation's own rungs at most
+     * at most one per span in a request, and together with the rotation's own rungs at most
      * `MAX_REQUEST_RUNGS`. How many a span already holds is checked where they are stored.
      */
     static assertRepairs(repairs: types.cloud.SpaceRung[], newKeyVersion: number, ownRungs: number) {
@@ -212,8 +206,8 @@ export class SpaceService extends BaseContainerService {
                 bad(`repair rung ${rung.atKeyVersion}->${rung.targetKeyVersion} is no canonical span below version ${newKeyVersion} (${result.problem.kind})`);
             }
             const span = rung.atKeyVersion + "/" + rung.targetKeyVersion;
-            if (seen.has(span) || !rung.data) {
-                bad(`repair rung ${span} is repeated or empty`);
+            if (seen.has(span)) {
+                bad(`repair rung ${span} is repeated`);
             }
             seen.add(span);
         }
@@ -392,7 +386,7 @@ export class SpaceService extends BaseContainerService {
             repository.getRungs(space.id, page.from, page.upTo, rows),
             caller ? repository.getKeyRange(space.id, caller.userId, caller.ownGroupIds, page.from, page.upTo, rows) : [],
         ]);
-        return {space, ...SpaceService.capArchivePage(page, rungs, keys)};
+        return {space, ...SpaceService.capArchivePage(page.next, rungs, keys)};
     }
     
     async getStatements(executor: Executor, model: SpaceGetStatementsModel) {
@@ -630,9 +624,6 @@ export class SpaceService extends BaseContainerService {
     
     /** Splits recipients into groups and users, after checking each exists in the context under the key given. */
     private async resolveRecipients(contextId: types.context.ContextId, recipients: types.cloud.SpaceRecipient[]) {
-        if (recipients.length > SpaceService.MAX_RECIPIENTS) {
-            throw new AppException("INVALID_PARAMS", `a space takes at most ${SpaceService.MAX_RECIPIENTS} recipients`);
-        }
         if (new Set(recipients.map(r => SpaceService.recipientKey(r))).size !== recipients.length) {
             throw new AppException("INVALID_PARAMS", "a recipient is given twice");
         }
