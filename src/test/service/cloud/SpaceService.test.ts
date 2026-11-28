@@ -292,9 +292,9 @@ describe("the rungs of a space are served a page of key versions at a time", () 
         const created = new SpaceService({createSpaceRepository: () => repository} as never, null as never, "h" as types.core.Host, null as never, null as never,
             null as never, null as never, {} as Config);
         Object.assign(created, {
-            access: async (_executor: unknown, _space: unknown, acl: string) => {
+            load: async (_executor: unknown, _id: unknown, acl: string) => {
                 acls.push(acl);
-                return asBackend ? undefined : {userId: alice, pubKey: pub, ownGroupIds: [g1], role: "user"};
+                return {space, caller: asBackend ? undefined : {userId: alice, pubKey: pub, ownGroupIds: [g1], role: "user"}};
             },
             getGroupEpochs: async () => new Map(),
         });
@@ -362,9 +362,9 @@ describe("an archive page is capped by rows, and carries whole versions only", (
     it("serves every rung of a span, a repaired one's several", async () => {
         const space = {id: "s1", contextId: "c", keyVersion: 4, groups: [], users: []} as unknown as db.space.Space;
         const stored = [rung(4, 3), {...rung(4, 3), data: "BB==" as types.core.Base64}, rung(4, 2)];
-        const created = new SpaceService({createSpaceRepository: () => ({get: async () => space, getRungs: async () => stored, getKeyRange: async () => []})} as never,
+        const created = new SpaceService({createSpaceRepository: () => ({getRungs: async () => stored, getKeyRange: async () => []})} as never,
             null as never, "h" as types.core.Host, null as never, null as never, null as never, null as never, {} as Config);
-        Object.assign(created, {access: async () => undefined});
+        Object.assign(created, {load: async () => ({space, caller: undefined})});
         const page = await created.getKeyArchive({} as never, {id: "s1" as types.space.SpaceId});
         assert.deepStrictEqual(page.rungs, stored);
     });

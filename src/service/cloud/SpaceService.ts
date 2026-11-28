@@ -351,8 +351,12 @@ export class SpaceService extends BaseContainerService {
         return spaces.map(space => ({space, keys: keys.filter(k => k.spaceId === space.id), keyIsStale: SpaceService.isStale(space, groupEpochs)}));
     }
     
-    /** The caller's standing in a space. A backend (no user) passes as a manager and is served no keys. */
-    private async access(executor: Executor, space: db.space.Space, acl: SpaceAcl) {
+    /** A space and the caller's standing in it. A backend (no user) is no caller: it passes as a manager and is served no keys. */
+    private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl) {
+        const space = await this.repositoryFactory.createSpaceRepository().get(id);
+        if (!space) {
+            throw new AppException("SPACE_DOES_NOT_EXIST");
+        }
         let caller: Caller&{role: types.cloud.ContainerRole}|undefined;
         await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, space.contextId, async user => {
             this.cloudAclChecker.verifyAccess(user.acl, acl, ["spaceId=" + space.id]);
@@ -363,15 +367,12 @@ export class SpaceService extends BaseContainerService {
             }
             caller = {userId: user.userId, pubKey: user.userPubKey, ownGroupIds, role};
         });
-        return caller;
+        return {space, caller};
     }
     
     async getSpace(executor: Executor, id: types.space.SpaceId): Promise<SpaceView> {
-        const space = await this.repositoryFactory.createSpaceRepository().get(id);
-        if (!space) {
-            throw new AppException("SPACE_DOES_NOT_EXIST");
-        }
-        return this.view(space, await this.access(executor, space, "context/spaceGet"));
+        const {space, caller} = await this.load(executor, id, "context/spaceGet");
+        return this.view(space, caller);
     }
     
     /**
@@ -380,17 +381,13 @@ export class SpaceService extends BaseContainerService {
      * user) is served the rungs only.
      */
     async getKeyArchive(executor: Executor, model: SpaceGetKeyArchiveModel) {
-        const repository = this.repositoryFactory.createSpaceRepository();
-        const space = await repository.get(model.id);
-        if (!space) {
-            throw new AppException("SPACE_DOES_NOT_EXIST");
-        }
-        const caller = await this.access(executor, space, "context/spaceGetKeyArchive");
+        const {space, caller} = await this.load(executor, model.id, "context/spaceGetKeyArchive");
         const page = LadderArchive.versionPage(model.fromKeyVersion, model.toKeyVersion, space.keyVersion, model.limit ?? SpaceService.RUNG_PAGE);
         if (page.empty) {
             return {space, rungs: [], keys: [], nextKeyVersion: page.next};
         }
         const rows = SpaceService.ARCHIVE_PAGE_ROWS + 1;
+        const repository = this.repositoryFactory.createSpaceRepository();
         const [rungs, keys] = await Promise.all([
             repository.getRungs(space.id, page.from, page.upTo, rows),
             caller ? repository.getKeyRange(space.id, caller.userId, caller.ownGroupIds, page.from, page.upTo, rows) : [],
@@ -399,13 +396,8 @@ export class SpaceService extends BaseContainerService {
     }
     
     async getStatements(executor: Executor, model: SpaceGetStatementsModel) {
-        const repository = this.repositoryFactory.createSpaceRepository();
-        const space = await repository.get(model.id);
-        if (!space) {
-            throw new AppException("SPACE_DOES_NOT_EXIST");
-        }
-        await this.access(executor, space, "context/spaceGetStatements");
-        return {space, statements: await repository.getStatements(model.id, model.fromSeq, model.limit)};
+        const {space} = await this.load(executor, model.id, "context/spaceGetStatements");
+        return {space, statements: await this.repositoryFactory.createSpaceRepository().getStatements(model.id, model.fromSeq, model.limit)};
     }
     
     async listSpaces(executor: Executor, contextId: types.context.ContextId, listParams: types.core.ListModel, sortBy: keyof db.space.Space) {
@@ -572,12 +564,7 @@ export class SpaceService extends BaseContainerService {
     }
     
     async deleteSpace(executor: Executor, id: types.space.SpaceId) {
-        const repository = this.repositoryFactory.createSpaceRepository();
-        const space = await repository.get(id);
-        if (!space) {
-            throw new AppException("SPACE_DOES_NOT_EXIST");
-        }
-        const caller = await this.access(executor, space, "context/spaceDelete");
+        const {space, caller} = await this.load(executor, id, "context/spaceDelete");
         if (caller && caller.role !== "manager") {
             throw new AppException("ACCESS_DENIED");
         }
@@ -599,11 +586,7 @@ export class SpaceService extends BaseContainerService {
     }
     
     private async getForChange(cloudUser: CloudUser, id: types.space.SpaceId, acl: SpaceAcl, managerOnly: boolean) {
-        const space = await this.repositoryFactory.createSpaceRepository().get(id);
-        if (!space) {
-            throw new AppException("SPACE_DOES_NOT_EXIST");
-        }
-        const caller = await this.access(cloudUser, space, acl);
+        const {space, caller} = await this.load(cloudUser, id, acl);
         if (!caller || (managerOnly && caller.role !== "manager")) {
             throw new AppException("ACCESS_DENIED");
         }
