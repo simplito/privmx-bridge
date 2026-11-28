@@ -107,6 +107,10 @@ export interface ListGroupCommitsModel {
 export interface ListGroupCommitsResult {
     /** Signed statements, in order */
     commits: types.cloud.GroupTreeCommitStatement[];
+    /** With seq 1: the users the group was created with, which seq 1 binds by `rosterHash` only */
+    genesisUsers?: types.cloud.UserId[];
+    /** With seq 1: the managers the group was created with (see `genesisUsers`) */
+    genesisManagers?: types.cloud.UserId[];
 }
 
 export interface DeleteGroupModel {

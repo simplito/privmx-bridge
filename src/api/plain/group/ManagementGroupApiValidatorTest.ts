@@ -99,6 +99,8 @@ export const test = testApi("client", "group/", ManagementGroupApi, new Manageme
             removed: [],
             signature: "H3A2pG0rLwq8b1lQzT7S1x0dYcVn5mKe4uJfWgRkPq2sXhZyBtNvCaMoIiEeUuDdFf0GgHhJjKkLlZzXxCcVvBbNnMm=" as types.core.EccSignature,
         }],
+        genesisUsers: [],
+        genesisManagers: ["john" as types.cloud.UserId],
     });
     call("deleteGroup", api => api.deleteGroup({
         groupId: groupId,

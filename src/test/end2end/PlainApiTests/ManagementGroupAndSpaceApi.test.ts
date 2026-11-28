@@ -65,7 +65,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         // The same decision for a space: is the author a recipient, and is the write under the current key.
         const {space} = await this.plainApis.spaceApi.getSpace({spaceId});
         assert(space.keyVersion === 1 && !space.keyIsStale, "a new space is at key version 1 and fresh");
-        assert(space.users.some(u => u.userId === me) && space.groups.some(g => g.groupId === groupId && g.groupKeyVersion === 1), "recipients mismatch");
+        const {groupPubKey} = (await this.apis.contextApi.groupGet({groupId, scope: "full"})).group;
+        assert(space.users.some(u => u.userId === me) && space.groups.some(g => g.groupId === groupId && g.groupKeyVersion === 1 && g.groupPubKey === groupPubKey), "recipients mismatch");
         assert(space.publicMeta === "public", "public metadata mismatch");
         for (const field of ["keys", "privateMeta", "keyId"]) {
             assert(!(field in space), `space/getSpace must not serve '${field}'`);
@@ -94,8 +95,9 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         const ofMe = await this.plainApis.groupApi.listGroupsOfUser({contextId: testData.contextId, userId: me, ...page});
         assert(ofMe.list.filter(g => [first, second].includes(g.groupId)).every(g => g.role === "manager" && g.isLastManager), "janek is the only manager of both");
         
-        const {commits} = await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 0, limit: 10});
+        const {commits, genesisUsers, genesisManagers} = await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 0, limit: 10});
         assert(commits.length === 1 && commits[0].seq === 1 && commits[0].op === "create" && commits[0].committer === me, "the creation statement should be served");
+        assert(JSON.stringify([genesisUsers, genesisManagers]) === JSON.stringify([[bob], [me]]), `the genesis roster should come with seq 1: ${JSON.stringify([genesisUsers, genesisManagers])}`);
         assert((await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 1, limit: 10})).commits.length === 0, "nothing after the latest");
         
         const missing = "no-such-group" as types.group.GroupId;

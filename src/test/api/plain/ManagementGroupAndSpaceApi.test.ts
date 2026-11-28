@@ -58,10 +58,12 @@ it("serves a group's members with roles and keys, its signed rules, and no priva
 it("serves a space without its keys and private metadata", () => {
     const space = {
         id: "s", contextId: "c", creator: alice, createDate: 1, lastModifier: alice, lastModificationDate: 2,
-        groups: [], users: [{userId: alice, pubKey: "A", role: "manager"}], keyId: "k", keyVersion: 3,
+        groups: [{groupId: "g", role: "user", groupKeyVersion: 2, groupPubKey: "G"}], users: [{userId: alice, pubKey: "A", role: "manager"}], keyId: "k", keyVersion: 3,
         publicMeta: "pub", privateMeta: "priv", publicMetaVersion: 1, privateMetaVersion: 1, version: 5, clientResourceId: "r",
     } as unknown as db.space.Space;
     const converted = ManagementSpaceApi.convertSpace({space, keys: [{} as db.space.SpaceKey], keyIsStale: true});
     assert.deepStrictEqual(Object.keys(converted).sort(), ["contextId", "createDate", "creator", "groups", "id", "keyIsStale", "keyVersion", "lastModificationDate", "publicMeta", "users"]);
     assert.strictEqual(converted.keyIsStale, true);
+    // A group's public key is public: `spaceGet` serves it too.
+    assert.deepStrictEqual(converted.groups, [{groupId: "g", role: "user", groupKeyVersion: 2, groupPubKey: "G"}]);
 });

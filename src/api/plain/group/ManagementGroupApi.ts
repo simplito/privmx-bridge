@@ -87,8 +87,8 @@ export class ManagementGroupApi extends ManagementBaseApi implements managementG
     @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST"] })
     async listGroupCommits(model: managementGroupApi.ListGroupCommitsModel): Promise<managementGroupApi.ListGroupCommitsResult> {
         this.validateScope("group");
-        const {commits} = await this.groupService.getTreeCommits(this.getPlainUser(), model.groupId, model.fromSeq, model.fromSeq + model.limit);
-        return {commits};
+        const {commits, genesis} = await this.groupService.getTreeCommits(this.getPlainUser(), model.groupId, model.fromSeq, model.fromSeq + model.limit);
+        return {commits, ...(genesis ? {genesisUsers: genesis.users, genesisManagers: genesis.managers} : {})};
     }
     
     @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_IN_USE"] })
