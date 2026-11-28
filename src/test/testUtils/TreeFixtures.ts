@@ -499,6 +499,6 @@ export function rungsFor(newKeyVersion: number, eraFloor: number): types.cloud.G
     return LadderMath.rungSpansFor(newKeyVersion, eraFloor).map(span => ({
         atKeyVersion: span.at,
         targetKeyVersion: span.target,
-        data: `rung:${span.at}->${span.target}` as types.core.UserKeyData,
+        data: Buffer.from(`rung:${span.at}->${span.target}`).toString("base64") as types.core.UserKeyData,
     }));
 }

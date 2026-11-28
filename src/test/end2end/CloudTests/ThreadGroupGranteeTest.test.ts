@@ -254,7 +254,7 @@ export class ThreadGroupGranteeTests extends BaseTestSet {
             rungs: LadderMath.rungSpansFor(newEpoch, 1).map(span => ({
                 atKeyVersion: span.at,
                 targetKeyVersion: span.target,
-                data: `rung:${span.at}->${span.target}` as types.core.UserKeyData,
+                data: Buffer.from(`rung:${span.at}->${span.target}`).toString("base64") as types.core.UserKeyData,
             })),
             groupKeys: {
                 group: groupId,

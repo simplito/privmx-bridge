@@ -35,7 +35,6 @@ function entry(keyVersion: number, recipient: types.cloud.SpaceKeyEntry["recipie
 
 /** A space rung's data: 60 bytes, as AES-256-GCM of a 32-byte key with its iv and tag. */
 const RUNG = Buffer.alloc(60, 7).toString("base64") as types.core.Base64;
-const bytes = (n: number) => Buffer.alloc(n, 7).toString("base64") as types.core.Base64;
 
 function refused(f: () => void) {
     assert.throws(f, (e: unknown) => AppException.is(e, "SPACE_KEYS_INVALID"));
@@ -257,15 +256,6 @@ describe("a rotation publishes exactly the canonical rungs of its key version", 
         no(() => SpaceService.assertRungs(rungs(3, [4]), 3));
         no(() => SpaceService.assertRungs(rungs(3, [2]), 4));
         no(() => SpaceService.assertRungs(rungs(2, [1], ""), 2));
-    });
-    
-    it("SECURITY: takes a rung of exactly 60 bytes, a rotation's own or a repair, and nothing else", () => {
-        SpaceService.assertRungs(rungs(2, [1], bytes(60)), 2);
-        SpaceService.assertRepairs(rungs(2, [1], bytes(60)), 3, 1);
-        for (const n of [59, 61, 4096]) {
-            refused(() => SpaceService.assertRungs(rungs(2, [1], bytes(n)), 2));
-            refused(() => SpaceService.assertRepairs(rungs(2, [1], bytes(n)), 3, 1));
-        }
     });
 });
 

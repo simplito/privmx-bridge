@@ -126,7 +126,7 @@ export class SpaceTests extends BaseTestSet {
             statement: await this.next(spaceId, "rotate", bob), ...extra,
         });
         await shouldThrowErrorWithCode2(() => bobRotates({prune: true}), "SPACE_STATEMENT_INVALID");
-        await shouldThrowErrorWithCode2(() => bobRotates({repairRungs: [{atKeyVersion: 1, targetKeyVersion: 1, data: b64("x")}]}), "SPACE_STATEMENT_INVALID");
+        await shouldThrowErrorWithCode2(() => bobRotates({repairRungs: [{atKeyVersion: 1, targetKeyVersion: 1, data: rungData("x")}]}), "SPACE_STATEMENT_INVALID");
         // Any recipient may rotate.
         const rotated = await (await this.apiOf(bob)).spaceRotateKey({
             id: spaceId, keyId: "space-key-2" as types.core.KeyId, keys: this.keysFor(recipients, 2, 2), rungs: this.rungsOf(2), expectedKeyVersion: 1,
@@ -422,7 +422,7 @@ export class SpaceTests extends BaseTestSet {
         await shouldThrowErrorWithCode2(() => rotate(2, [rung(3, 2)]), "SPACE_KEYS_INVALID");
         await shouldThrowErrorWithCode2(() => rotate(2, [rung(2, 1), rung(2, 1)]), "SPACE_KEYS_INVALID");
         // A rung is one sealed key, 60 bytes: anything else is refused.
-        await shouldThrowErrorWithCode2(() => rotate(2, [{...rung(2, 1), data: b64("x".repeat(61))}]), "SPACE_KEYS_INVALID");
+        await shouldThrowErrorWithCode2(() => rotate(2, [{...rung(2, 1), data: b64("x".repeat(61))}]), "INVALID_PARAMS");
         assert((await rotate(2, this.rungsOf(2))).keyVersion === 2, "rotation to 2");
         assert((await rotate(3, this.rungsOf(3))).keyVersion === 3, "rotation to 3");
         // Version 4 owes the rungs to 3 and to 2: one missing, or one more, is refused.

@@ -548,7 +548,7 @@ export class GroupKeyTreeTests extends BaseTestSet {
         return LadderMath.rungSpansFor(newEpoch, floor).map(span => ({
             atKeyVersion: span.at,
             targetKeyVersion: span.target,
-            data: `rung:${span.at}->${span.target}` as types.core.UserKeyData,
+            data: Buffer.from(`rung:${span.at}->${span.target}`).toString("base64") as types.core.UserKeyData,
         }));
     }
     
@@ -839,7 +839,7 @@ export class GroupKeyTreeTests extends BaseTestSet {
                     {
                         atKeyVersion: this.keyVersion,
                         targetKeyVersion: this.keyVersion + 1,
-                        data: "rung:upwards" as types.core.UserKeyData,
+                        data: Buffer.from("rung:upwards").toString("base64") as types.core.UserKeyData,
                     },
                 ],
             });

@@ -552,6 +552,12 @@ it("ContextApiValidator.groupRepairRung valid", () => {
     expect(Utils.try(() => validator().validate("groupRepairRung", model)).success).toBe(true);
     // The author is the caller, derived by the bridge; a rung naming one is refused like any unknown field.
     expect(Utils.try(() => validator().validate("groupRepairRung", {...model, rung: {...model.rung, author: "ola"}})).success).toBe(false);
+    // Base64 of at most 4096 bytes: no number, array or object.
+    const valid = (data: unknown) => Utils.try(() => validator().validate("groupRepairRung", {...model, rung: {...model.rung, data}})).success;
+    expect(valid(Buffer.alloc(4096).toString("base64"))).toBe(true);
+    for (const data of [Buffer.alloc(4097).toString("base64"), "rung:2->1", 60, [], {length: 60}]) {
+        expect(valid(data)).toBe(false);
+    }
 });
 
 it("ContextApiValidator.groupRemoveMembers rejects a missing rung list", () => {
@@ -744,8 +750,8 @@ it("ContextApiValidator.spaceGetKeyArchive takes an optional version range and a
     expect(Utils.try(() => validator().validate("spaceGetKeys", {id: "ab".repeat(32), fromKeyVersion: 1})).success).toBe(false);
 });
 
-it("ContextApiValidator.spaceRotateKey takes the rungs of the new version in a group rung's shape, at most 64", () => {
-    const rung = (data = "AAAA") => ({atKeyVersion: 2, targetKeyVersion: 1, data});
+it("ContextApiValidator.spaceRotateKey takes the rungs of the new version, each exactly 60 bytes, at most 64", () => {
+    const rung = (data: unknown = Buffer.alloc(60).toString("base64")) => ({atKeyVersion: 2, targetKeyVersion: 1, data});
     const model = (rungs: unknown) => ({id: "ab".repeat(32), keyId: "k", keys: [{keyVersion: 2, recipient: {userId: "u"}, data: "AA==", signature: "AA=="}], expectedKeyVersion: 1, rungs,
         statement: {spaceId: "ab".repeat(32), contextId: contextId, seq: 2, prevDigest: "ab".repeat(32), op: "rotate", date: 1, keyVersion: 2, keyCommit: "ab".repeat(32),
             addedGroups: [], addedUsers: [], removedGroups: [], removedUsers: [], refreshedGroups: [], rosterHash: "cd".repeat(32),
@@ -755,6 +761,11 @@ it("ContextApiValidator.spaceRotateKey takes the rungs of the new version in a g
     expect(valid([])).toBe(true);
     expect(valid(Array.from({length: 65}, () => rung()))).toBe(false);
     expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([]), rungs: undefined})).success).toBe(false);
+    // SECURITY: anything but one sealed key is storage spent, never a rung (a number, an array, a 60-long object too).
+    for (const data of ["AAAA", Buffer.alloc(59).toString("base64"), Buffer.alloc(61).toString("base64"), 60, [], {length: 60}]) {
+        expect(valid([rung(data)])).toBe(false);
+        expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([rung()]), repairRungs: [rung(data)]})).success).toBe(false);
+    }
 });
 
 it("ContextApiValidator: a space statement carries deltas and a rosterHash, never the whole roster", () => {

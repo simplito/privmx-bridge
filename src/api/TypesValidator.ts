@@ -101,6 +101,9 @@ export class TypesValidator {
     groupTreeCommitStatement: ObjectValidator;
     groupTreeCommitStatementWithPolicy: ObjectValidator;
     groupArchiveRung: Validator;
+    /** A space rung (`types.cloud.SpaceRung`): one sealed 32-byte key, `iv(12) || ciphertext(32) || tag(16)`, so
+     *  exactly 60 bytes decoded; anything else is no rung a reader could open, only storage spent. */
+    spaceRung: Validator;
     groupGrant: Validator;
     cloudGroupKeyEntrySet: Validator;
     cloudGroupKeyEntrySetForNewGroup: Validator;
@@ -418,7 +421,12 @@ export class TypesValidator {
         this.groupArchiveRung = this.builder.createObject({
             atKeyVersion: this.builder.min(this.builder.int, 1),
             targetKeyVersion: this.builder.min(this.builder.int, 1),
-            data: this.userKeyData,
+            data: this.builder.maxLength(this.base64, 4096),
+        });
+        this.spaceRung = this.builder.createObject({
+            atKeyVersion: this.builder.min(this.builder.int, 1),
+            targetKeyVersion: this.builder.min(this.builder.int, 1),
+            data: this.builder.length(this.base64, 60),
         });
         this.groupGrant = this.builder.createObject({
             groupId: this.groupId,

@@ -308,10 +308,10 @@ export class ContextApiValidator extends BaseValidator {
             id: this.tv.spaceId,
             keyId: this.tv.keyId,
             keys: spaceKeys,
-            // A group's rung shape: the ladder rules (`LadderMath.validateRungSubmission`) are the same.
-            rungs: this.builder.createListWithMaxLength(this.tv.groupArchiveRung, ContextApiValidator.MAX_SPACE_RUNGS),
+            // The ladder rules are a group's (`LadderMath.validateRungSubmission`), the data exactly one sealed key.
+            rungs: this.builder.createListWithMaxLength(this.tv.spaceRung, ContextApiValidator.MAX_SPACE_RUNGS),
             // Counted with `rungs` against the same cap by the service (`SpaceService.assertRepairs`).
-            repairRungs: this.builder.optional(this.builder.createListWithMaxLength(this.tv.groupArchiveRung, ContextApiValidator.MAX_SPACE_RUNGS)),
+            repairRungs: this.builder.optional(this.builder.createListWithMaxLength(this.tv.spaceRung, ContextApiValidator.MAX_SPACE_RUNGS)),
             prune: this.builder.optional(this.builder.bool),
             expectedKeyVersion: this.builder.min(this.builder.int, 1),
             statement: spaceStatement,
