@@ -127,7 +127,7 @@ export interface GroupCreateModel {
     /** Defaults to "members". "context" takes the `context/groupSetVisibility` ACL entry and the `changeVisibility`
      *  rule of the rules being created, for the creator in the roster being created, narrowed by the context's
      *  `updatePolicy`. */
-    visibleTo?: GroupVisibility;
+    visibleTo?: types.cloud.GroupVisibility;
     /** The roster/tree plane's first entry: carries the roster tag and no metadata. */
     data: types.group.GroupData;
     publicMeta: types.group.GroupData;
@@ -535,13 +535,6 @@ export interface GroupGetResult {
     group: GroupInfo;
 }
 
-/**
- * Who may read a group's identity key, roster and statements beside its members. "context" exposes the whole signed
- * membership history (past members, removals, their dates) through `groupGetTreeCommits`; narrowing it later does
- * not retract what was already read.
- */
-export type GroupVisibility = "members"|"context";
-
 export interface GroupGetManyModel {
     /** Up to 128 groups, each read as `groupGet` reads it in the "path" scope. */
     groupIds: types.group.GroupId[];
@@ -578,7 +571,7 @@ export interface GroupPublicInfo {
     groupPubKey: types.cloud.GroupPubKey;
     /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
-    visibleTo: GroupVisibility;
+    visibleTo: types.cloud.GroupVisibility;
     /** The latest commit statement. Signed; the client checks it. */
     treeCommit: types.cloud.GroupTreeCommitStatement;
 }
@@ -589,7 +582,7 @@ export interface GroupGetPublicKeyResult {
 
 export interface GroupSetVisibilityModel {
     groupId: types.group.GroupId;
-    visibleTo: GroupVisibility;
+    visibleTo: types.cloud.GroupVisibility;
 }
 
 export interface GroupListModel extends types.core.ListModel {
@@ -624,7 +617,7 @@ export interface GroupSummary {
     privateMetaVersion: types.group.GroupVersion;
     rosterVersion: number;
     keyVersion: number;
-    visibleTo: GroupVisibility;
+    visibleTo: types.cloud.GroupVisibility;
     /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
 }
@@ -691,7 +684,7 @@ export interface GroupInfo {
     /** Roster plane counter. Moves only on a membership change or a rotation. */
     rosterVersion: number;
     keyVersion: number;
-    visibleTo: GroupVisibility;
+    visibleTo: types.cloud.GroupVisibility;
     keyHistory: types.cloud.GroupPubKeyAtEpoch[];
     /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
@@ -808,8 +801,8 @@ export interface SpaceInfo {
     lastModifier: types.cloud.UserId;
     lastModificationDate: types.core.Timestamp;
     /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of that epoch. */
-    groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number; groupPubKey: types.cloud.GroupPubKey}[];
-    users: {userId: types.cloud.UserId; pubKey: types.cloud.UserPubKey; role: types.cloud.ContainerRole}[];
+    groups: types.cloud.SpaceStatementGroup[];
+    users: types.cloud.SpaceStatementUser[];
     /** The client's id of the current key version's key. */
     keyId: types.core.KeyId;
     keyVersion: number;

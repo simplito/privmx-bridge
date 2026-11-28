@@ -151,7 +151,15 @@ export class TypesValidator {
     kvdbData: Validator;
     kvdbEntryKey: Validator;
     uuidv4: Validator;
-    groupResourceId: Validator;
+    /** A random uuid v4, as every container takes, or the 64 hex digits of a digest: a group or space whose id has to
+     *  follow from something the application already has (the entity it belongs to) names itself by a hash of it. */
+    derivableResourceId: Validator;
+    /** 32 bytes as lowercase hex: a SHA-256 digest. */
+    sha256Hex: Validator;
+    /** A statement's link to the one before: `sha256Hex`, or "" at seq 1. */
+    prevDigest: Validator;
+    groupVisibility: Validator;
+    containerRole: Validator;
     spaceId: Validator;
     stringOrNull: Validator;
     numberOrNull: Validator;
@@ -388,12 +396,15 @@ export class TypesValidator {
                 throw new Error(message);
             }
         });
-        const sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
+        this.sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
+        this.prevDigest = this.builder.createOneOf([this.builder.createConst(""), this.sha256Hex]);
+        this.containerRole = this.builder.createEnum(["user", "manager"]);
+        this.groupVisibility = this.builder.createEnum(["members", "context"]);
         const memberList = this.builder.createListWithMaxLength(this.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS);
         // Shape only. Whether each field says what it must is `CommitStatement.validate`'s job.
         this.groupTreeCommitStatement = this.builder.createObject({
             seq: this.builder.min(this.builder.int, 1),
-            prevDigest: hexValidator(/^([0-9a-f]{64})?$/, "Expected \"\" or 64 lowercase hex characters"),
+            prevDigest: this.prevDigest,
             op: this.builder.createEnum(["create", "add", "remove", "selfUpdate", "rotate", "policy", "roles", "reseat"]),
             groupId: this.builder.maxLength(this.builder.string, 128),
             treeVersion: this.intNonNegative,
@@ -401,9 +412,9 @@ export class TypesValidator {
             keyVersion: this.builder.min(this.builder.int, 1),
             groupPubKey: this.groupPubKey,
             rosterVersion: this.builder.min(this.builder.int, 1),
-            rosterHash: sha256Hex,
-            treeHash: sha256Hex,
-            policyHash: sha256Hex,
+            rosterHash: this.sha256Hex,
+            treeHash: this.sha256Hex,
+            policyHash: this.sha256Hex,
             committer: this.cloudUserId,
             committerPubKey: this.cloudUserPubKey,
             committerSeat: this.intNonNegative,
@@ -411,7 +422,7 @@ export class TypesValidator {
                 nodeIndex: this.intNonNegative,
                 generation: this.intNonNegative,
                 publicKey: this.eccPubCompressed,
-                subtreeHash: sha256Hex,
+                subtreeHash: this.sha256Hex,
             }), maxCommitNodes),
             addedUsers: memberList,
             addedManagers: memberList,
@@ -430,7 +441,7 @@ export class TypesValidator {
         });
         this.groupGrant = this.builder.createObject({
             groupId: this.groupId,
-            role: this.builder.createEnum(["user", "manager"]),
+            role: this.containerRole,
         });
         this.cloudGroupKeyEntrySet = this.builder.createObject({
             group: this.groupId,
@@ -623,18 +634,7 @@ export class TypesValidator {
                 throw new Error("Value has to be uuid v4");
             }
         });
-        this.groupResourceId = this.builder.createCustom((value) => {
-            // A random uuid v4, as every container takes, or the 64 hex digits of a digest: a group whose id has to
-            // follow from something the application already has (the entity it belongs to) names itself by a hash
-            // of that, and every client computes the same one.
-            if (typeof value !== "string") {
-                throw new Error("Expected string");
-            }
-            const uuidv4Regex = /^[0-9A-F]{8}-[0-9A-F]{4}-[4][0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i;
-            if (!uuidv4Regex.test(value) && !/^[0-9a-f]{64}$/.test(value)) {
-                throw new Error("Value has to be uuid v4 or 64 lowercase hex digits");
-            }
-        });
+        this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);

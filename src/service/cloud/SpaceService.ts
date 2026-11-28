@@ -34,7 +34,7 @@ import { Reservations } from "./Reservations";
 import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel, SpaceGetStatementsModel, SpaceRemoveRecipientsModel, SpaceUpdateMetaModel } from "../../api/main/context/ContextApiTypes";
 
 type Caller = {userId: types.cloud.UserId, pubKey: types.cloud.UserPubKey, ownGroupIds: types.group.GroupId[]};
-type Recipients = Pick<db.space.Space, "groups"|"users">;
+type Roster = Pick<db.space.Space, "groups"|"users">;
 
 type SpaceAcl = "context/spaceGetStatements"|"context/spaceGetKeyArchive"|"context/spaceGet"|"context/spaceList"|"context/spaceCreate"|"context/spaceDelete"|"context/spaceAddRecipients"
     |"context/spaceRemoveRecipients"|"context/spaceRotateKey"|"context/spaceUpdatePublicMeta"|"context/spaceUpdatePrivateMeta";
@@ -222,7 +222,7 @@ export class SpaceService extends BaseContainerService {
      */
     static assertStatement(st: types.cloud.SpaceStatement, x: {
         spaceId: types.space.SpaceId, contextId: types.context.ContextId, prior?: Pick<db.space.Space, "seq"|"statement"|"groups"|"users">,
-        op: types.cloud.SpaceStatementOp, keyVersion: number, after: Recipients, caller: Caller, managerOnly: boolean,
+        op: types.cloud.SpaceStatementOp, keyVersion: number, after: Roster, caller: Caller, managerOnly: boolean,
     }): types.cloud.ContainerRole {
         const bad = (why: string): never => {
             throw new AppException("SPACE_STATEMENT_INVALID", why);

@@ -45,7 +45,7 @@ export interface Group {
      *  stored before the rules format */
     rules?: types.cloud.GroupRules;
     /** Who beside the members may read the group's key and roster */
-    visibleTo: "members"|"context";
+    visibleTo: types.cloud.GroupVisibility;
     /** Public metadata, as the members wrote it */
     publicMeta: unknown;
 }

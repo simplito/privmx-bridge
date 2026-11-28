@@ -133,7 +133,7 @@ export class GroupService extends BaseContainerService {
      * Who beside the members may read the group's identity key, roster and statements. Widening it shows the
      * roster to the whole context, so it takes the group's `changeVisibility` rule.
      */
-    async setVisibility(cloudUser: CloudUser, groupId: types.group.GroupId, visibleTo: "members"|"context") {
+    async setVisibility(cloudUser: CloudUser, groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility) {
         const groupRepository = this.repositoryFactory.createGroupRepository();
         const group = await groupRepository.get(groupId);
         if (!group) {
@@ -246,7 +246,7 @@ export class GroupService extends BaseContainerService {
         groupPubKey: types.cloud.GroupPubKey, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.group.GroupData,
         publicMeta: types.group.GroupData, privateMeta: types.group.GroupData, keyId: types.core.KeyId,
         policy: types.cloud.GroupRules, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
-        groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">, visibleTo?: "members"|"context") {
+        groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">, visibleTo?: types.cloud.GroupVisibility) {
         const allUsers = Utils.uniqueFromArrays(users, managers);
         this.assertWithinLimit(allUsers.length);
         this.assertWithinLimit(tree.numLeaves, true);

@@ -50,12 +50,12 @@ export class ContextApiValidator extends BaseValidator {
         this.registerMethod("groupCreate", this.builder.createObject({
             contextId: this.tv.cloudContextId,
             // Required: the first commit statement names the group by it, before the bridge assigns an id.
-            resourceId: this.tv.groupResourceId,
+            resourceId: this.tv.derivableResourceId,
             type: this.tv.optResourceType,
             groupPubKey: this.tv.groupPubKey,
             users: this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS),
             managers: this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS),
-            visibleTo: this.builder.optional(this.builder.createEnum(["members", "context"])),
+            visibleTo: this.builder.optional(this.tv.groupVisibility),
             // Three envelopes, one per plane: `data` carries the roster tag, each metadata plane its own DIO
             // and its own domain-separated tag.
             data: this.tv.groupData,
@@ -133,7 +133,7 @@ export class ContextApiValidator extends BaseValidator {
             // At least one, or the call is a no-op that still appends a history entry and bumps the version.
             members: this.builder.createListWithRangeLength(this.builder.createObject({
                 userId: this.tv.cloudUserId,
-                role: this.builder.createEnum(["user", "manager"]),
+                role: this.tv.containerRole,
             }), 1, TypesValidator.MAX_GROUP_BATCH),
             keyId: this.tv.keyId,
             data: this.tv.groupData,
@@ -165,7 +165,7 @@ export class ContextApiValidator extends BaseValidator {
             id: this.tv.groupId,
             changes: this.builder.createListWithRangeLength(this.builder.createObject({
                 userId: this.tv.cloudUserId,
-                role: this.builder.createEnum(["user", "manager"]),
+                role: this.tv.containerRole,
             }), 1, TypesValidator.MAX_GROUP_BATCH),
             keyId: this.tv.keyId,
             data: this.tv.groupData,
@@ -187,7 +187,7 @@ export class ContextApiValidator extends BaseValidator {
         }));
         this.registerMethod("groupSetVisibility", this.builder.createObject({
             groupId: this.tv.groupId,
-            visibleTo: this.builder.createEnum(["members", "context"]),
+            visibleTo: this.tv.groupVisibility,
         }));
         this.registerMethod("groupGetTreeCommits", this.builder.createObject({
             groupId: this.tv.groupId,
@@ -218,10 +218,9 @@ export class ContextApiValidator extends BaseValidator {
             users: this.builder.optional(this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS)),
         }));
         // A recipient is a group or a user, never both: the two shapes are told apart by which id they carry.
-        const role = this.builder.createEnum(["user", "manager"]);
         const spaceRecipient = this.builder.createOneOf([
-            this.builder.createObject({groupId: this.tv.groupId, role: role}),
-            this.builder.createObject({userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: role}),
+            this.builder.createObject({groupId: this.tv.groupId, role: this.tv.containerRole}),
+            this.builder.createObject({userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole}),
         ]);
         const spaceKeyEntry = this.builder.createObject({
             keyVersion: this.builder.min(this.builder.int, 1),
@@ -232,45 +231,39 @@ export class ContextApiValidator extends BaseValidator {
             data: this.builder.maxLength(this.tv.base64, 4096),
             signature: this.builder.maxLength(this.tv.base64, 1024),
         });
-        const hash32 = this.builder.createCustom(value => {
-            if (typeof(value) !== "string" || !/^[0-9a-f]{64}$/.test(value)) {
-                throw new Error("Expected 32 bytes as lowercase hex");
-            }
-        });
-        const signature = this.builder.rangeLength(this.tv.base64, 65, 65);
         const spaceStatement = this.builder.createObject({
             spaceId: this.tv.spaceId,
             contextId: this.tv.cloudContextId,
             seq: this.builder.min(this.builder.int, 1),
-            prevDigest: this.builder.createOneOf([this.builder.createConst(""), hash32]),
+            prevDigest: this.tv.prevDigest,
             op: this.builder.createEnum(["create", "add", "remove", "rotate"]),
             date: this.tv.intNonNegative,
             keyVersion: this.builder.min(this.builder.int, 1),
-            keyCommit: hash32,
+            keyCommit: this.tv.sha256Hex,
             addedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
-                groupId: this.tv.groupId, role: role, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
+                groupId: this.tv.groupId, role: this.tv.containerRole, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
             }), SpaceService.MAX_RECIPIENTS),
             addedUsers: this.builder.createListWithMaxLength(this.builder.createObject({
-                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: role,
+                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole,
             }), SpaceService.MAX_RECIPIENTS),
             removedGroups: this.builder.createListWithMaxLength(this.tv.groupId, SpaceService.MAX_RECIPIENTS),
             removedUsers: this.builder.createListWithMaxLength(this.tv.cloudUserId, SpaceService.MAX_RECIPIENTS),
             refreshedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
                 groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
             }), SpaceService.MAX_RECIPIENTS),
-            rosterHash: hash32,
+            rosterHash: this.tv.sha256Hex,
             signer: this.tv.cloudUserId,
             signerPubKey: this.tv.cloudUserPubKey,
             via: this.builder.createOneOf([this.builder.createConst(""), this.tv.groupId]),
-            signature: signature,
-            viaSignature: this.builder.createOneOf([this.builder.createConst(""), signature]),
+            signature: this.tv.eccSignature,
+            viaSignature: this.builder.createOneOf([this.builder.createConst(""), this.tv.eccSignature]),
         });
         const spaceRecipients = this.builder.createListWithRangeLength(spaceRecipient, 1, SpaceService.MAX_RECIPIENTS);
         const spaceKeys = this.builder.createListWithRangeLength(spaceKeyEntry, 1, SpaceService.MAX_RECIPIENTS);
         const spaceId = this.builder.createObject({id: this.tv.spaceId});
         this.registerMethod("spaceCreate", this.builder.createObject({
             contextId: this.tv.cloudContextId,
-            resourceId: this.tv.groupResourceId,
+            resourceId: this.tv.derivableResourceId,
             recipients: spaceRecipients,
             keyId: this.tv.keyId,
             keys: spaceKeys,

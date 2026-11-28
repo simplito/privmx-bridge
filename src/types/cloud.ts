@@ -299,6 +299,13 @@ export interface GroupArchiveRung extends GroupArchiveRungSubmission {
 /** Role a group grantee holds in a container. */
 export type ContainerRole = "user"|"manager";
 
+/**
+ * Who may read a group's identity key, roster and statements beside its members. "context" exposes the whole signed
+ * membership history (past members, removals, their dates) through `groupGetTreeCommits`; narrowing it later does
+ * not retract what was already read.
+ */
+export type GroupVisibility = "members"|"context";
+
 /** A group granted access to a container, with the role it holds there. */
 export interface GroupGrant {
     groupId: types.group.GroupId;

@@ -216,8 +216,8 @@ export namespace space {
         lastModificationDate: types.core.Timestamp;
         /** `groupKeyVersion`: the group's epoch the current key version was wrapped to. Behind the group's
          *  current epoch means the key is stale. */
-        groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number; groupPubKey: types.cloud.GroupPubKey}[];
-        users: {userId: types.cloud.UserId; pubKey: types.cloud.UserPubKey; role: types.cloud.ContainerRole}[];
+        groups: types.cloud.SpaceStatementGroup[];
+        users: types.cloud.SpaceStatementUser[];
         keyId: types.core.KeyId;
         keyVersion: number;
         /** The key version of the last pruning rotation, 0 before any: wraps of versions below it are gone. */
@@ -303,7 +303,7 @@ export namespace group {
         managers: types.cloud.UserId[];
         /** Who may read the group's identity key, roster and statements beside its members: nobody (absent or
          *  "members"), or every user of the context ("context"). The bridge's own setting; no statement signs it. */
-        visibleTo?: "members"|"context";
+        visibleTo?: types.cloud.GroupVisibility;
         /** The group's signed rules, all eight. A group stored by Bridge 3.1.0 holds a `ContainerPolicy`, or nothing,
          *  here: it is refused with `GROUP_RULES_UNSUPPORTED` (`CommitStatement.isRules`). */
         policy?: types.cloud.GroupRules|types.cloud.ContainerPolicy;

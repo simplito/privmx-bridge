@@ -613,7 +613,7 @@ export class GroupRepository {
      *
      * @returns false on a miss, nothing written
      */
-    async setVisibility(groupId: types.group.GroupId, visibleTo: "members"|"context", expectedTreeCommitSeq?: number) {
+    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility, expectedTreeCommitSeq?: number) {
         const filter = {_id: groupId, ...(expectedTreeCommitSeq === undefined ? {} : {treeCommitSeq: expectedTreeCommitSeq})};
         const result = await this.repository.collection.updateOne(filter as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
         return result.matchedCount > 0;
