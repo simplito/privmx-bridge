@@ -500,14 +500,15 @@ export class SpaceService extends BaseContainerService {
         const removedUsers = model.users || [];
         const removing = acl === "context/spaceRemoveRecipients";
         const {space, user} = await this.getForChange(cloudUser, model.id, acl, removing);
+        // First: on a stale read "not a recipient" may only mean somebody removed it already.
+        if (model.expectedKeyVersion !== space.keyVersion) {
+            throw new AppException("SPACE_VERSION_MISMATCH");
+        }
         if (removing && removedGroups.length + removedUsers.length === 0) {
             throw new AppException("INVALID_PARAMS", "nobody to remove");
         }
         if (removedGroups.some(id => !space.groups.some(g => g.groupId === id)) || removedUsers.some(id => !space.users.some(u => u.userId === id))) {
             throw new AppException("INVALID_PARAMS", "not a recipient of the space");
-        }
-        if (model.expectedKeyVersion !== space.keyVersion) {
-            throw new AppException("SPACE_VERSION_MISMATCH");
         }
         const users = space.users.filter(u => !removedUsers.includes(u.userId));
         const staying = space.groups.filter(g => !removedGroups.includes(g.groupId));

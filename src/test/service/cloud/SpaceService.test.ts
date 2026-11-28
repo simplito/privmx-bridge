@@ -406,9 +406,17 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
                 SpaceService.assertStatement = original;
             }
         };
-        return {run, done, changes: () => changes};
+        return {run, done, changes: () => changes, created};
     }
     const invalidStatement = (e: unknown) => AppException.is(e, "SPACE_STATEMENT_INVALID");
+    
+    it("a removal planned on a stale key version is told so, before whether its recipients are still in", async () => {
+        const {created, done} = rotation("manager");
+        await assert.rejects(() => created.rotateKey({} as never, {id: space.id, keyId: "k5" as types.core.KeyId, keys: [], rungs: [], expectedKeyVersion: 3,
+            users: ["gone" as types.cloud.UserId], statement: {seq: 9} as types.cloud.SpaceStatement}, "context/spaceRemoveRecipients"),
+        (e: unknown) => AppException.is(e, "SPACE_VERSION_MISMATCH"));
+        assert.deepStrictEqual(done, []);
+    });
     
     it("SECURITY: prune from a non-manager's standing is refused, before any budget is spent", async () => {
         const {run, done} = rotation("user");
