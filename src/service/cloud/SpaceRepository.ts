@@ -134,9 +134,12 @@ export class SpaceRepository {
     
     /** How many rungs each of the given spans holds, by `"at/target"`; a span holding none is absent. */
     async countRungs(spaceId: types.space.SpaceId, spans: types.cloud.SpaceRung[]): Promise<Map<string, number>> {
+        const counts = new Map<string, number>();
+        if (spans.length === 0) {
+            return counts;
+        }
         const filter = {spaceId: spaceId, $or: spans.map(s => ({atKeyVersion: s.atKeyVersion, targetKeyVersion: s.targetKeyVersion}))};
         const list = await this.rungs.collection.find(filter as mongodb.Filter<any>, this.rungs.getOptions<mongodb.FindOptions>({projection: {atKeyVersion: 1, targetKeyVersion: 1}})).toArray();
-        const counts = new Map<string, number>();
         for (const rung of list as unknown as types.cloud.SpaceRung[]) {
             const span = rung.atKeyVersion + "/" + rung.targetKeyVersion;
             counts.set(span, (counts.get(span) ?? 0) + 1);

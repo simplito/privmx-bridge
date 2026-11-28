@@ -178,17 +178,6 @@ export class SpaceService extends BaseContainerService {
     }
     
     /**
-     * What only a manager's standing may add to a rotation: `prune` (deleting the wraps of older versions) and repair
-     * rungs. The bridge cannot open a rung, so a non-manager rotating with garbage rungs must not be able to take
-     * the older wraps with it, nor to fill a span with rungs; a manager could delete the whole space anyway.
-     */
-    static assertManagerExtras(standing: types.cloud.ContainerRole, prune: boolean, repairs: types.cloud.SpaceRung[]) {
-        if (standing !== "manager" && (prune || repairs.length > 0)) {
-            throw new AppException("SPACE_STATEMENT_INVALID", "prune and repairRungs take a statement signed in a manager's standing");
-        }
-    }
-    
-    /**
      * Repair rungs: each one more rung for a canonical span of a version below the new one (`LadderMath.rungSpansFor(at, 1)`),
      * at most one per span in a request, and together with the rotation's own rungs at most
      * `MAX_REQUEST_RUNGS`. How many a span already holds is checked where they are stored.
@@ -300,15 +289,6 @@ export class SpaceService extends BaseContainerService {
         return role!;
     }
     
-    /** At most `LadderMath.MAX_RUNGS_PER_SPAN` rungs per span, the stored ones and the repair together. */
-    static async assertSpanRoom(repository: Pick<ReturnType<RepositoryFactory["createSpaceRepository"]>, "countRungs">, spaceId: types.space.SpaceId, repairs: types.cloud.SpaceRung[]) {
-        const stored = await repository.countRungs(spaceId, repairs);
-        const full = repairs.find(r => (stored.get(r.atKeyVersion + "/" + r.targetKeyVersion) ?? 0) >= LadderMath.MAX_RUNGS_PER_SPAN);
-        if (full) {
-            throw new AppException("SPACE_KEYS_INVALID", `span ${full.atKeyVersion}->${full.targetKeyVersion} holds ${LadderMath.MAX_RUNGS_PER_SPAN} rungs already`);
-        }
-    }
-    
     /**
      * Holds every group the space wraps at or above the group's floors, inside the space's transaction. The group
      * document is written as well (`touchLadder`), so a floor raised concurrently (a removal
@@ -326,11 +306,6 @@ export class SpaceService extends BaseContainerService {
                 throw new AppException("SPACE_KEYS_INVALID", `group '${g.groupId}' no longer reaches epoch ${g.groupKeyVersion}`);
             }
         }
-    }
-    
-    private async view(space: db.space.Space, caller: {userId: types.cloud.UserId, ownGroupIds: types.group.GroupId[]}|undefined): Promise<SpaceView> {
-        const [view] = await this.views([space], caller);
-        return view;
     }
     
     /** Each space with the caller's wraps of its current key version only: older ones are reached down the rungs (`getKeyArchive`). */
@@ -367,7 +342,8 @@ export class SpaceService extends BaseContainerService {
     
     async getSpace(executor: Executor, id: types.space.SpaceId): Promise<SpaceView> {
         const {space, caller} = await this.load(executor, id, "context/spaceGet");
-        return this.view(space, caller);
+        const [view] = await this.views([space], caller);
+        return view;
     }
     
     /**
@@ -516,7 +492,11 @@ export class SpaceService extends BaseContainerService {
         });
         const prune = model.prune === true;
         const repairs = model.repairRungs ?? [];
-        SpaceService.assertManagerExtras(standing, prune, repairs);
+        // What only a manager's standing may add: the bridge cannot open a rung, so a non-manager rotating with garbage
+        // rungs must not take the older wraps with it, nor fill a span with rungs; a manager could delete the space anyway.
+        if (standing !== "manager" && (prune || repairs.length > 0)) {
+            throw new AppException("SPACE_STATEMENT_INVALID", "prune and repairRungs take a statement signed in a manager's standing");
+        }
         SpaceService.assertRepairs(repairs, keyVersion, model.rungs.length);
         // Every rotation adds a key version every later recipient needs a wrap of, so it is rate-limited
         // (`rotationBudget` says which budget this one spends). Only a rotation that landed is charged.
@@ -525,6 +505,12 @@ export class SpaceService extends BaseContainerService {
             await this.reserveRotation(budget, space.id, user.userId, SpaceService.rotationBudget(removing, staying, groupEpochs));
             const changes = {groups, users, keyId: model.keyId, keyVersion, ...(prune ? {keysPrunedBelow: keyVersion} : {})};
             return this.write(space, user.userId, changes, async repository => {
+                // First, before anything is deleted: at most `MAX_RUNGS_PER_SPAN` per span, stored and repair together.
+                const stored = await repository.countRungs(space.id, repairs);
+                const full = repairs.find(r => (stored.get(r.atKeyVersion + "/" + r.targetKeyVersion) ?? 0) >= LadderMath.MAX_RUNGS_PER_SPAN);
+                if (full) {
+                    throw new AppException("SPACE_KEYS_INVALID", `span ${full.atKeyVersion}->${full.targetKeyVersion} holds ${LadderMath.MAX_RUNGS_PER_SPAN} rungs already`);
+                }
                 if (removing) {
                     await repository.deleteKeysOf(space.id, removedGroups, removedUsers);
                 }
@@ -537,9 +523,6 @@ export class SpaceService extends BaseContainerService {
                     await repository.deleteKeysBelow(space.id, keyVersion);
                 }
                 await repository.insertKeys(space.id, model.keys);
-                if (repairs.length > 0) {
-                    await SpaceService.assertSpanRoom(repository, space.id, repairs);
-                }
                 await repository.insertRungs(space.id, [...model.rungs, ...repairs], model.statement.seq);
             }, model.statement);
         });

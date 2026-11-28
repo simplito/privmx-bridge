@@ -1359,22 +1359,17 @@ class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
         changeRoles: "updatePolicy", changeRules: "updatePolicy", changeVisibility: "updatePolicy",
     } as const satisfies Record<keyof types.cloud.GroupRules, "update"|"updatePolicy">;
     
-    /** Whether the group's own `rule` lets the caller act, and the context does not veto it. */
-    allows(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, rule: keyof types.cloud.GroupRules) {
+    /** Throws unless the group's own rule lets the caller act, and the context does not veto it, for every one of `rules`. */
+    require(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, ...rules: (keyof types.cloud.GroupRules)[]) {
         if (!CommitStatement.isRules(group.policy)) {
             // A group stored before the rules format: refused, typed, until it is recreated.
             throw new AppException("GROUP_RULES_UNSUPPORTED");
         }
         const isManager = group.managers.includes(user.userId);
-        const who = group.policy[rule];
-        const ruled = who === "members" ? isManager || group.users.includes(user.userId) : who === "managers" && isManager;
-        return ruled && this.contextAllows(user, context, group, GroupPolicy.VETO[rule]);
-    }
-    
-    /** Throws unless `allows` every one of `rules`. */
-    require(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, ...rules: (keyof types.cloud.GroupRules)[]) {
         for (const rule of rules) {
-            if (!this.allows(user, context, group, rule)) {
+            const who = group.policy[rule];
+            const ruled = who === "members" ? isManager || group.users.includes(user.userId) : who === "managers" && isManager;
+            if (!ruled || !this.contextAllows(user, context, group, GroupPolicy.VETO[rule])) {
                 throw new AppException("ACCESS_DENIED", `the group's ${rule} rule is not met`);
             }
         }
