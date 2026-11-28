@@ -155,17 +155,18 @@ describe("a deleted space's id", () => {
     it("SECURITY: stays taken: deleting leaves a tombstone, and a space cannot be created under it again", async () => {
         const {repo, log} = repository();
         await repo.delete(space);
-        assert.ok(log.includes("tombstones.insert s1"), JSON.stringify(log));
-        assert.ok(log.includes("keys.deleteMany") && log.includes("rungs.deleteMany"), "the wraps and the rungs go with the space");
+        // The rows first and the space last, so a delete cut short orphans nothing.
+        assert.deepStrictEqual(log, ["keys.deleteMany", "statements.deleteMany", "rungs.deleteMany", "spaces.delete s1", "tombstones.insert s1"]);
         const taken = repository(["s1" as types.space.SpaceId]);
         await assert.rejects(() => taken.repo.insert(space, []), (e: unknown) => e instanceof DbDuplicateError);
         assert.ok(!taken.log.some(line => line.startsWith("spaces.insert")), "nothing written");
     });
     
-    it("tombstones go with their context", async () => {
+    it("tombstones go with their context, and a space deleted with its context writes none", async () => {
         const {repo, log} = repository();
+        await repo.delete(space, false);
         await repo.deleteTombstonesOfContext("c" as types.context.ContextId);
-        assert.deepStrictEqual(log, ["tombstones.deleteMany"]);
+        assert.deepStrictEqual(log, ["keys.deleteMany", "statements.deleteMany", "rungs.deleteMany", "spaces.delete s1", "tombstones.deleteMany"]);
     });
 });
 

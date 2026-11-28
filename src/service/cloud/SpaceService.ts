@@ -595,10 +595,11 @@ export class SpaceService extends BaseContainerService {
     async deleteSpacesByContext(contextId: types.context.ContextId, solution: types.cloud.SolutionId) {
         const repository = this.repositoryFactory.createSpaceRepository();
         for (const space of await repository.getByContext(contextId)) {
-            await repository.delete(space);
+            // Each space whole or not at all, as `deleteSpace`; no tombstone, the context's go below.
+            await this.repositoryFactory.withTransaction(session => this.repositoryFactory.createSpaceRepository(session).delete(space, false));
             this.spaceNotificationService.sendDeletedSpace(space, solution);
         }
-        // The tombstones just written and those of spaces deleted earlier one by one.
+        // Those of spaces deleted earlier one by one.
         await repository.deleteTombstonesOfContext(contextId);
     }
     

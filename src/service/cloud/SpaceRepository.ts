@@ -160,12 +160,18 @@ export class SpaceRepository {
         return result.matchedCount === 1;
     }
     
-    async delete(space: Pick<db.space.Space, "id"|"contextId">) {
-        await this.repository.delete(space.id);
+    /**
+     * The space's rows first and the space last, so a delete cut short leaves a space to delete again, never rows
+     * of none. @param tombstone false when the context goes too, taking the tombstones with it.
+     */
+    async delete(space: Pick<db.space.Space, "id"|"contextId">, tombstone = true) {
         await this.keys.deleteMany(q => q.eq("spaceId", space.id));
         await this.statements.deleteMany(q => q.eq("spaceId", space.id));
         await this.rungs.deleteMany(q => q.eq("spaceId", space.id));
-        await this.tombstones.insert({id: space.id, contextId: space.contextId});
+        await this.repository.delete(space.id);
+        if (tombstone) {
+            await this.tombstones.insert({id: space.id, contextId: space.contextId});
+        }
     }
     
     /** The tombstones of a deleted context's spaces: nobody can create a space there any more, so they guard nothing. */
