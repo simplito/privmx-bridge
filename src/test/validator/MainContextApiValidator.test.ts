@@ -740,6 +740,16 @@ it("a space's metadata is capped on its decoded bytes: 64 KiB public, 64 KiB plu
     expect(Utils.try(() => validator().validate("spaceUpdatePublicMeta", {id: "ab".repeat(32), meta: "!".repeat(64 * 1024 + 1), version: 1})).success).toBe(false);
 });
 
+it("ContextApiValidator: a space id is always derived, 64 lowercase hex digits; groupGetMany takes 1 to 128 ids", () => {
+    const valid = (method: string, model: object) => Utils.try(() => validator().validate(method, model)).success;
+    expect(valid("spaceGet", {id: "ab".repeat(32)})).toBe(true);
+    for (const id of ["no-such-space", "AB".repeat(32), "ab".repeat(31), "ab".repeat(33)]) {
+        expect(valid("spaceGet", {id})).toBe(false);
+    }
+    expect(valid("groupGetMany", {groupIds: [groupId]})).toBe(true);
+    expect(valid("groupGetMany", {groupIds: []})).toBe(false);
+});
+
 it("ContextApiValidator.spaceGetKeyArchive takes an optional version range and a page size of 1 to 256", () => {
     const valid = (model: object) => Utils.try(() => validator().validate("spaceGetKeyArchive", {id: "ab".repeat(32), ...model})).success;
     expect(valid({})).toBe(true);

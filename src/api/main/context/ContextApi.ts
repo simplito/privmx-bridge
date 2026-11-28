@@ -157,6 +157,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
             }
             try {
                 const {group, state} = await this.groupService.getGroupWithState(cloudUser, groupId, undefined, undefined);
+                this.requestLogger.setContextId(group.contextId);
                 const info = this.groupConverter.convertGroup(cloudUser.getUser(group.contextId), group, state, "path");
                 info.treeCommits = await this.groupService.getTreeCommitsAt(group, GroupConverter.vouchingSeqs(info.treeNodes));
                 const bytes = Buffer.byteLength(JSON.stringify(info));

@@ -80,9 +80,8 @@ export class SpaceRepository {
     
     /** The statements after `fromSeq`, oldest first. */
     async getStatements(spaceId: types.space.SpaceId, fromSeq: number, limit: number) {
-        const list = await this.statements.collection.find({spaceId: spaceId, seq: {$gt: fromSeq}} as mongodb.Filter<any>, this.statements.getOptions())
-            .sort({seq: 1}).limit(limit).toArray();
-        return list.map(x => this.statements.convertFromDbObj(x as unknown as db.space.SpaceStatementEntry).statement);
+        const list = await this.statements.query(q => q.and(q.eq("spaceId", spaceId), q.gt("seq", fromSeq))).sort("seq", true).limit(limit).array();
+        return list.map(x => x.statement);
     }
     
     async insertKeys(spaceId: types.space.SpaceId, keys: types.cloud.SpaceKeyEntry[]) {
@@ -99,26 +98,23 @@ export class SpaceRepository {
         if (spaceIds.length === 0) {
             return [];
         }
-        const mine = [{userId: userId}, {groupId: {$in: groupIds}}];
-        const filter = {$or: spaceIds.map(id => ({spaceId: id, keyVersion: atVersions.get(id), $or: mine}))};
-        const list = await this.keys.collection.find(filter as mongodb.Filter<any>, this.keys.getOptions()).sort({keyVersion: 1}).toArray();
-        return list.map(x => this.keys.convertFromDbObj(x as unknown as db.space.SpaceKey));
+        return this.keys.query(q => q.orList(spaceIds.map(id => q.and(q.eq("spaceId", id), q.eq("keyVersion", atVersions.get(id)!),
+            q.or(q.eq("userId", userId), q.in("groupId", groupIds)))))).sort("keyVersion", true).array();
     }
     
     /** The caller's wraps — its own and its groups' — of key versions `from`..`to`, ascending, at most `limit`. */
     async getKeyRange(spaceId: types.space.SpaceId, userId: types.cloud.UserId, groupIds: types.group.GroupId[], from: number, to: number, limit: number) {
-        const filter = {spaceId: spaceId, keyVersion: {$gte: from, $lte: to}, $or: [{userId: userId}, {groupId: {$in: groupIds}}]};
-        const list = await this.keys.collection.find(filter as mongodb.Filter<any>, this.keys.getOptions()).sort({keyVersion: 1}).limit(limit).toArray();
-        return list.map(x => this.keys.convertFromDbObj(x as unknown as db.space.SpaceKey));
+        return this.keys.query(q => q.and(q.eq("spaceId", spaceId), q.gte("keyVersion", from), q.lte("keyVersion", to),
+            q.or(q.eq("userId", userId), q.in("groupId", groupIds)))).sort("keyVersion", true).limit(limit).array();
     }
     
     async deleteKeysOf(spaceId: types.space.SpaceId, groupIds: types.group.GroupId[], userIds: types.cloud.UserId[]) {
-        await this.keys.collection.deleteMany({spaceId: spaceId, $or: [{groupId: {$in: groupIds}}, {userId: {$in: userIds}}]} as mongodb.Filter<any>, this.keys.getOptions());
+        await this.keys.deleteMany(q => q.and(q.eq("spaceId", spaceId), q.or(q.in("groupId", groupIds), q.in("userId", userIds))));
     }
     
     /** The wraps of versions below `keyVersion`, on a manager's pruning rotation: readers reach those versions down the rungs. */
     async deleteKeysBelow(spaceId: types.space.SpaceId, keyVersion: number) {
-        await this.keys.collection.deleteMany({spaceId: spaceId, keyVersion: {$lt: keyVersion}} as mongodb.Filter<any>, this.keys.getOptions());
+        await this.keys.deleteMany(q => q.and(q.eq("spaceId", spaceId), q.lt("keyVersion", keyVersion)));
     }
     
     /**
@@ -138,9 +134,9 @@ export class SpaceRepository {
         if (spans.length === 0) {
             return counts;
         }
-        const filter = {spaceId: spaceId, $or: spans.map(s => ({atKeyVersion: s.atKeyVersion, targetKeyVersion: s.targetKeyVersion}))};
-        const list = await this.rungs.collection.find(filter as mongodb.Filter<any>, this.rungs.getOptions<mongodb.FindOptions>({projection: {atKeyVersion: 1, targetKeyVersion: 1}})).toArray();
-        for (const rung of list as unknown as types.cloud.SpaceRung[]) {
+        const list = await this.rungs.query(q => q.and(q.eq("spaceId", spaceId),
+            q.orList(spans.map(s => q.and(q.eq("atKeyVersion", s.atKeyVersion), q.eq("targetKeyVersion", s.targetKeyVersion)))))).props("atKeyVersion", "targetKeyVersion").array();
+        for (const rung of list) {
             const span = rung.atKeyVersion + "/" + rung.targetKeyVersion;
             counts.set(span, (counts.get(span) ?? 0) + 1);
         }

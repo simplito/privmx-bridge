@@ -310,7 +310,6 @@ export class TypesValidator {
             data: this.userKeyData,
         });
         this.groupId = id;
-        this.spaceId = id;
         // Unlike a thread's or a store's, a group's data carries the endpoint's DIO, which names every member —
         // ~19 B each, measured. At 16 KB a group could not pass ~870 members; 1 MB covers all 16 384 seats.
         this.groupData = this.unknown1Mb;
@@ -635,6 +634,8 @@ export class TypesValidator {
             }
         });
         this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
+        // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
+        this.spaceId = this.sha256Hex;
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);

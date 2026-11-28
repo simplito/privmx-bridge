@@ -15,6 +15,7 @@ import * as types from "../../../types";
 import * as db from "../../../db/Model";
 import { SpaceService } from "../../../service/cloud/SpaceService";
 import { SpaceRepository } from "../../../service/cloud/SpaceRepository";
+import { MongoQuery } from "../../../db/mongo/MongoQuery";
 import { AppException } from "../../../api/AppException";
 import { LadderMath } from "../../../service/cloud/keytree/LadderMath";
 import { DbDuplicateError } from "../../../error/DbDuplicateError";
@@ -500,9 +501,9 @@ describe("a space's rungs are append-only, several per span", () => {
 describe("a pruning rotation deletes the older versions' wraps", () => {
     it("deletes every wrap below the new version, whoever it was for", async () => {
         const deleted: unknown[] = [];
-        const keys = {collection: {deleteMany: async (filter: unknown) => deleted.push(filter)}, getOptions: () => ({})};
+        const keys = {deleteMany: async (f: (q: MongoQuery<db.space.SpaceKey>) => unknown) => deleted.push(f(new MongoQuery("id")))};
         await new SpaceRepository(null as never, keys as never, null as never, null as never, null as never).deleteKeysBelow("s1" as types.space.SpaceId, 7);
-        assert.deepStrictEqual(deleted, [{spaceId: "s1", keyVersion: {$lt: 7}}]);
+        assert.deepStrictEqual(deleted, [{$and: [{spaceId: "s1"}, {keyVersion: {$lt: 7}}]}]);
     });
 });
 

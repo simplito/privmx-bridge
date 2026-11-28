@@ -24,7 +24,7 @@ import { GroupEpochs } from "../../api/main/GroupKeys";
 import { Crypto } from "../../utils/crypto/Crypto";
 import { ByteWriter } from "./keytree/ByteWriter";
 import { DateUtils } from "../../utils/DateUtils";
-import { SpaceStatement } from "./SpaceStatement";
+import { Roster, SpaceStatement } from "./SpaceStatement";
 import { CommitStatement } from "./keytree/CommitStatement";
 import { GroupRotationRateLimiter } from "../../cluster/master/ipcServices/GroupRotationRateLimiter";
 import { Config } from "../../cluster/common/ConfigUtils";
@@ -32,10 +32,10 @@ import { LadderMath } from "./keytree/LadderMath";
 import { LadderArchive } from "./keytree/LadderArchive";
 import { Reservations } from "./Reservations";
 import { GroupRepository } from "./GroupRepository";
+import { SpaceRepository } from "./SpaceRepository";
 import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel, SpaceGetStatementsModel, SpaceRemoveRecipientsModel, SpaceUpdateMetaModel } from "../../api/main/context/ContextApiTypes";
 
 type Caller = {userId: types.cloud.UserId, pubKey: types.cloud.UserPubKey, ownGroupIds: types.group.GroupId[]};
-type Roster = Pick<db.space.Space, "groups"|"users">;
 
 type SpaceAcl = "context/spaceGetStatements"|"context/spaceGetKeyArchive"|"context/spaceGet"|"context/spaceList"|"context/spaceCreate"|"context/spaceDelete"|"context/spaceAddRecipients"
     |"context/spaceRemoveRecipients"|"context/spaceRotateKey"|"context/spaceUpdatePublicMeta"|"context/spaceUpdatePrivateMeta";
@@ -57,7 +57,7 @@ export class SpaceService extends BaseContainerService {
     /** Recipients of one space, groups and users together. */
     static readonly MAX_RECIPIENTS = 128;
     /** Key versions per `spaceGetKeyArchive` page when the caller names no limit. */
-    static readonly RUNG_PAGE = 256;
+    static readonly ARCHIVE_PAGE_VERSIONS = 256;
     /**
      * Rows of each kind (rungs, wraps) one archive page carries at most: a rung is 60 bytes, a wrap ~5 KB at worst.
      * A page ends before the first version that would go past it. Above what one version can hold — at most `MAX_RUNGS_PER_SPAN` rungs on
@@ -299,7 +299,7 @@ export class SpaceService extends BaseContainerService {
     // ponytail: every space write touches each named group's document, so concurrent writes to many spaces sharing
     // a group serialize on that document. Upgrade path: have floor-raising ops bump the spaces naming the group
     // instead, and keep `touchLadder` only for groups newly added to a space.
-    static async assertGroupFloors(groupRepository: Pick<ReturnType<RepositoryFactory["createGroupRepository"]>, "get"|"touchLadder">, groups: db.space.Space["groups"]) {
+    static async assertGroupFloors(groupRepository: Pick<GroupRepository, "get"|"touchLadder">, groups: db.space.Space["groups"]) {
         for (const g of groups) {
             const group = await groupRepository.get(g.groupId);
             if (!group || g.groupKeyVersion < group.eraFloor || !await groupRepository.touchLadder(group)) {
@@ -353,7 +353,7 @@ export class SpaceService extends BaseContainerService {
      */
     async getKeyArchive(executor: Executor, model: SpaceGetKeyArchiveModel) {
         const {space, caller} = await this.load(executor, model.id, "context/spaceGetKeyArchive");
-        const page = LadderArchive.versionPage(model.fromKeyVersion, model.toKeyVersion, space.keyVersion, model.limit ?? SpaceService.RUNG_PAGE);
+        const page = LadderArchive.versionPage(model.fromKeyVersion, model.toKeyVersion, space.keyVersion, model.limit ?? SpaceService.ARCHIVE_PAGE_VERSIONS);
         if (page.empty) {
             return {space, rungs: [], keys: [], nextKeyVersion: page.next};
         }
@@ -574,7 +574,7 @@ export class SpaceService extends BaseContainerService {
     /** The document and its keys in one transaction, behind the compare-and-swap on the document's version. */
     private async write(
         space: db.space.Space, modifier: types.cloud.UserId, changes: Partial<db.space.Space>,
-        keys?: (repository: ReturnType<RepositoryFactory["createSpaceRepository"]>) => Promise<void>, statement?: types.cloud.SpaceStatement,
+        alsoInTransaction?: (repository: SpaceRepository) => Promise<void>, statement?: types.cloud.SpaceStatement,
     ) {
         const all = {...changes, ...(statement ? {seq: statement.seq, statement} : {}), lastModifier: modifier, lastModificationDate: DateUtils.now()};
         await this.repositoryFactory.withTransaction(async session => {
@@ -585,7 +585,7 @@ export class SpaceService extends BaseContainerService {
             if (changes.groups) {
                 await SpaceService.assertGroupFloors(this.repositoryFactory.createGroupRepository(session), changes.groups);
             }
-            await keys?.(repository);
+            await alsoInTransaction?.(repository);
             if (statement) {
                 await repository.insertStatement(statement);
             }

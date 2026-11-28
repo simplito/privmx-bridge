@@ -31,6 +31,7 @@ export type AclFunctionNameX =
     | "context/groupSetRoles"
     | "context/groupSelfUpdate"
     | "context/groupCutEra"
+    // No call any more: kept only so a stored 3.1.0 ACL naming it still validates.
     | "context/groupPruneArchive"
     | "context/groupRepairRung"
     | "context/groupDelete"

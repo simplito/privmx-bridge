@@ -180,7 +180,7 @@ export class ContextApiValidator extends BaseValidator {
             expectedKeyVersion: this.builder.int,
         }));
         this.registerMethod("groupGetMany", this.builder.createObject({
-            groupIds: this.builder.createListWithMaxLength(this.tv.groupId, TypesValidator.MAX_GROUP_BATCH),
+            groupIds: this.builder.createListWithRangeLength(this.tv.groupId, 1, TypesValidator.MAX_GROUP_BATCH),
         }));
         this.registerMethod("groupGetPublicKey", this.builder.createObject({
             groupId: this.tv.groupId,

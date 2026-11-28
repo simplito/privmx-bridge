@@ -18,10 +18,9 @@ import { ContextApiClient } from "../../../api/main/context/ContextApiClient";
 import { PromiseUtils } from "../../../utils/PromiseUtils";
 import type * as elliptic from "elliptic";
 import { Crypto } from "../../../utils/crypto/Crypto";
-import { SpaceService } from "../../../service/cloud/SpaceService";
 import { Roster, SpaceStatement } from "../../../service/cloud/SpaceStatement";
 import { LadderMath } from "../../../service/cloud/keytree/LadderMath";
-import { signSpaceStatement, UnsignedSpaceStatement } from "../../testUtils/SpaceFixtures";
+import { createStatement, signSpaceStatement, UnsignedSpaceStatement } from "../../testUtils/SpaceFixtures";
 import { buildTree, commitAgainst, creationStatement, PlanOp, registerUserKey, removalOf, rungsFor, ServedGroup, useRealNodeKeys } from "../../testUtils/TreeFixtures";
 
 /**
@@ -50,7 +49,6 @@ const identities: Record<string, {keyPair: elliptic.ec.KeyPair, pub58: string}> 
 
 type Recipient = types.cloud.SpaceRecipient;
 type Statement = types.cloud.SpaceStatement;
-const noDeltas = {addedGroups: [], addedUsers: [], removedGroups: [], removedUsers: [], refreshedGroups: []};
 /** What a test changes about the statement `next` would build: before it is signed, or after. */
 interface Twist {
     via?: types.group.GroupId|"";
@@ -98,7 +96,7 @@ export class SpaceTests extends BaseTestSet {
         await shouldThrowErrorWithCode2(async () => outsider.spaceGet({id: hidden}), "ACCESS_DENIED");
         const carols = await outsider.spaceList({contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc"});
         assert(!carols.spaces.some(s => s.id === hidden), "a space lists only for its recipients");
-        await shouldThrowErrorWithCode2(async () => this.apis.contextApi.spaceGet({id: "no-such-space" as types.space.SpaceId}), "SPACE_DOES_NOT_EXIST");
+        await shouldThrowErrorWithCode2(async () => this.apis.contextApi.spaceGet({id: "00".repeat(32) as types.space.SpaceId}), "SPACE_DOES_NOT_EXIST");
     }
     
     @Test()
@@ -259,7 +257,7 @@ export class SpaceTests extends BaseTestSet {
             st.keyVersion = 2;
         }});
         await refused({unsigned: st => {
-            st.spaceId = "another-space" as types.space.SpaceId;
+            st.spaceId = "11".repeat(32) as types.space.SpaceId;
         }});
         // Recipients other than the call's: a role, a missing one, a group at a key it does not have, one twice.
         await refused({unsigned: st => {
@@ -497,11 +495,7 @@ export class SpaceTests extends BaseTestSet {
             keys: this.keysFor(recipients, 1),
             publicMeta: "public",
             privateMeta: "private",
-            statement: this.sign({
-                spaceId: SpaceService.spaceId(testData.contextId, resourceId), contextId: testData.contextId, seq: 1, prevDigest: "", op: "create",
-                date: Date.now(), keyVersion: 1, keyCommit: this.commit(), ...noDeltas, addedGroups: roster.groups, addedUsers: roster.users,
-                rosterHash: SpaceStatement.rosterHash(roster).toString("hex"), signer: as, signerPubKey: identities[as].pub58 as types.cloud.UserPubKey, via: "",
-            }, twist, roster),
+            statement: this.sign(createStatement(testData.contextId, resourceId, roster, as, identities[as].pub58 as types.cloud.UserPubKey, this.commit()), twist, roster),
         });
         return res.spaceId;
     }

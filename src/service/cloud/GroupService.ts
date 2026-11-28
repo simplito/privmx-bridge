@@ -423,9 +423,8 @@ export class GroupService extends BaseContainerService {
             await budget.reserve(GroupService.rateLimitKey("policy", model.id, user.userId));
             // A policy commit moves no node, no epoch and no roster: its statement vouches for the tree as it stands.
             await this.chargingRefusals(budget, "policy", model.id, user.userId, async () => {
-                const nodes = await groupRepository.state.getNodes(oldGroup.id);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "policy", TreeHash.of({...oldGroup, nodes}), [], previous),
+                    ...this.unchangedStatement(oldGroup, "policy", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
                     policy: policy,
                 });
             });
@@ -476,9 +475,8 @@ export class GroupService extends BaseContainerService {
             GroupService.assertKeepsAManager(oldGroup.managers, managers);
             await budget.reserve(GroupService.rateLimitKey("policy", model.id, user.userId));
             await this.chargingRefusals(budget, "policy", model.id, user.userId, async () => {
-                const nodes = await groupRepository.state.getNodes(oldGroup.id);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "roles", TreeHash.of({...oldGroup, nodes}), [], previous),
+                    ...this.unchangedStatement(oldGroup, "roles", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
                     rosterVersion: oldGroup.rosterVersion + 1,
                     users: users,
                     managers: managers,
@@ -519,9 +517,8 @@ export class GroupService extends BaseContainerService {
             const groupKey = GroupService.buildSelfAddressedKey(oldGroup.id, model.groupKeys, model.keyId, newKeyVersion);
             // A rotation moves no node, so the statement vouches for the tree exactly as it stands.
             await this.chargingRefusals(budget, "rotate", model.id, user.userId, async () => {
-                const nodes = await groupRepository.state.getNodes(oldGroup.id);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "rotate", TreeHash.of({...oldGroup, nodes}), [], previous),
+                    ...this.unchangedStatement(oldGroup, "rotate", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
                     keyVersion: newKeyVersion,
                     groupPubKey: model.groupPubKey,
                     rosterVersion: oldGroup.rosterVersion + 1,
@@ -1259,6 +1256,11 @@ export class GroupService extends BaseContainerService {
      *  nothing here is needed to adopt anything. */
     private static rotatedAlreadyData(winner: db.group.Group): RotatedAlreadyData {
         return {keyVersion: winner.keyVersion, groupPubKey: winner.groupPubKey};
+    }
+    
+    /** The tree as it stands, as a commit that moves no node (rules, roles, a rotation) signs it. */
+    private static async currentTree(groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>, group: db.group.Group) {
+        return TreeHash.of({...group, nodes: await groupRepository.state.getNodes(group.id)});
     }
     
     /** A lost compare-and-swap: where the winner left the epoch, as stored now (`fallback` if the group is gone). */
