@@ -38,6 +38,7 @@ import { DateUtils } from "../../utils/DateUtils";
 import { TreeMath } from "./keytree/TreeMath";
 import { Config } from "../../cluster/common/ConfigUtils";
 import { Utils } from "../../utils/Utils";
+import { Reservations } from "./Reservations";
 
 /** A group as an application's backend is served it: the document, its members' keys and its public metadata. */
 export interface ManagementGroupView {
@@ -421,7 +422,7 @@ export class GroupService extends BaseContainerService {
     async updatePolicy(cloudUser: CloudUser, model: GroupUpdatePolicyModel) {
         // Required, complete and closed by the API validator (`groupTreeCommitStatementWithPolicy`).
         const policy = model.commit.policy!;
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
@@ -455,7 +456,7 @@ export class GroupService extends BaseContainerService {
      * Gated by the `changeRoles` rule.
      */
     async setRoles(cloudUser: CloudUser, model: GroupSetRolesModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
@@ -513,7 +514,7 @@ export class GroupService extends BaseContainerService {
      *  the unchanged root, or to the sole member of a one-leaf tree, the rungs keep the old epochs reachable.
      *  One edge, whatever the group's size. */
     async generateNewGroupKey(cloudUser: CloudUser, model: GroupGenerateNewKeyModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const {rotated, solution} = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
@@ -578,7 +579,7 @@ export class GroupService extends BaseContainerService {
      * A batch is one delta, not `k` additions applied in turn, and lands under a single CAS or not at all.
      */
     async addMembers(cloudUser: CloudUser, model: GroupAddMembersModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
@@ -667,7 +668,7 @@ export class GroupService extends BaseContainerService {
     }
     
     private async removeOrReseat(cloudUser: CloudUser, model: GroupRemoveMembersModel, reseat: boolean) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const {group, context} = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
@@ -782,7 +783,7 @@ export class GroupService extends BaseContainerService {
      * policy, because refusing it only leaves the group's paths blank for longer.
      */
     async selfUpdate(cloudUser: CloudUser, model: GroupSelfUpdateModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         return budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, undefined, model.commit);
@@ -824,7 +825,7 @@ export class GroupService extends BaseContainerService {
      * concurrently, or a fifth rung could slip into a span.
      */
     async repairRung(cloudUser: CloudUser, model: GroupRepairRungModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         return this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const group = await groupRepository.get(model.id);
@@ -1370,56 +1371,6 @@ export class GroupService extends BaseContainerService {
         await groupRepository.state.deleteTombstonesOfContext(contextId);
     }
     
-}
-
-/**
- * The rate-limit units one tree operation holds. Each is reserved up front — atomically in the master, so
- * racing requests cannot all pass on the last one — and kept when the operation commits. `unlessCommitted`
- * hands back whatever the operation still holds when it fails.
- */
-class Reservations {
-    
-    private held = new Set<string>();
-    
-    constructor(private limiter: GroupRotationRateLimiter) {
-    }
-    
-    async unlessCommitted<T>(run: () => Promise<T>): Promise<T> {
-        try {
-            return await run();
-        }
-        catch (e) {
-            await this.release(...this.held);
-            throw e;
-        }
-    }
-    
-    async reserve(key: string, limit?: number, windowMs?: types.core.Timespan): Promise<void> {
-        if (this.held.has(key)) {
-            // A transient error re-runs the whole transaction; it is still the same request.
-            return;
-        }
-        const {allowed, retryAt} = await this.limiter.reserve({key, ...(limit === undefined ? {} : {limit}), ...(windowMs === undefined ? {} : {windowMs})});
-        if (!allowed) {
-            // When the oldest unit of the hour is handed back: a client waits until then instead of guessing.
-            throw new AppException("GROUP_ROTATION_RATE_LIMIT", {retryAt});
-        }
-        this.held.add(key);
-    }
-    
-    async release(...keys: string[]): Promise<void> {
-        for (const key of keys) {
-            if (this.held.delete(key)) {
-                await this.limiter.release({key});
-            }
-        }
-    }
-    
-    /** Spends `key`, if held, and hands back everything else. */
-    async keepOnly(key: string): Promise<void> {
-        this.held.delete(key);
-        await this.release(...this.held);
-    }
 }
 
 /** The parts of an expected statement that differ per operation; the rest is derived from them. */

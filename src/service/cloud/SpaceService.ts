@@ -30,6 +30,7 @@ import { GroupRotationRateLimiter } from "../../cluster/master/ipcServices/Group
 import { Config } from "../../cluster/common/ConfigUtils";
 import { LadderMath } from "./keytree/LadderMath";
 import { LadderArchive } from "./keytree/LadderArchive";
+import { Reservations } from "./Reservations";
 import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel, SpaceGetStatementsModel, SpaceRemoveRecipientsModel, SpaceUpdateMetaModel } from "../../api/main/context/ContextApiTypes";
 
 type Caller = {userId: types.cloud.UserId, pubKey: types.cloud.UserPubKey, ownGroupIds: types.group.GroupId[]};
@@ -531,12 +532,12 @@ export class SpaceService extends BaseContainerService {
         SpaceService.assertManagerExtras(standing, prune, repairs);
         SpaceService.assertRepairs(repairs, keyVersion, model.rungs.length);
         // Every rotation adds a key version every later recipient needs a wrap of, so it is rate-limited
-        // (`rotationBudget` says which budget, if any, this one spends).
-        const held = await this.reserveRotation(space.id, user.userId, SpaceService.rotationBudget(removing, staying, groupEpochs));
-        let changed: db.space.Space;
-        try {
+        // (`rotationBudget` says which budget this one spends). Only a rotation that landed is charged.
+        const budget = new Reservations(this.rotationRateLimiter, "SPACE_ROTATION_RATE_LIMIT");
+        const changed = await budget.unlessCommitted(async () => {
+            await this.reserveRotation(budget, space.id, user.userId, SpaceService.rotationBudget(removing, staying, groupEpochs));
             const changes = {groups, users, keyId: model.keyId, keyVersion, ...(prune ? {keysPrunedBelow: keyVersion} : {})};
-            changed = await this.write(space, user.userId, changes, async repository => {
+            return this.write(space, user.userId, changes, async repository => {
                 if (removing) {
                     await repository.deleteKeysOf(space.id, removedGroups, removedUsers);
                 }
@@ -554,14 +555,7 @@ export class SpaceService extends BaseContainerService {
                 }
                 await repository.insertRungs(space.id, [...model.rungs, ...repairs], model.statement.seq);
             }, model.statement);
-        }
-        catch (e) {
-            // Only a rotation that landed is charged.
-            for (const key of held) {
-                await this.rotationRateLimiter.release({key});
-            }
-            throw e;
-        }
+        });
         this.spaceNotificationService.sendUpdatedSpace(changed, removing ? "recipientsRemoved" : "keyRotated", removedUsers, removedGroups);
         return changed;
     }
@@ -641,26 +635,14 @@ export class SpaceService extends BaseContainerService {
     /**
      * Reserves one unit of each of the caller's budgets of `kind` for the space — `maxSpaceRotationsPerMinute` a
      * minute and `maxSpaceRotationsPerHour` an hour, removals and rotations each their own, a stale re-key only the
-     * per-minute one — or hands back what it took and refuses.
+     * per-minute one — into `budget`, whose `unlessCommitted` hands back what it took when one refuses.
      */
-    private async reserveRotation(spaceId: types.space.SpaceId, userId: types.cloud.UserId, kind: "rotate"|"remove"|"stale"): Promise<string[]> {
+    private async reserveRotation(budget: Reservations, spaceId: types.space.SpaceId, userId: types.cloud.UserId, kind: "rotate"|"remove"|"stale") {
         const prefix = kind === "remove" ? "spaceRemove" : kind === "stale" ? "spaceRotateStale" : "spaceRotate";
-        const budgets = [
-            {key: `${prefix}Burst|${spaceId}|${userId}`, limit: this.config.maxSpaceRotationsPerMinute, windowMs: DateUtils.minutes(1)},
-            ...(kind === "stale" ? [] : [{key: `${prefix}|${spaceId}|${userId}`, limit: this.config.maxSpaceRotationsPerHour}]),
-        ];
-        const held: string[] = [];
-        for (const budget of budgets) {
-            const {allowed, retryAt} = await this.rotationRateLimiter.reserve(budget);
-            if (!allowed) {
-                for (const key of held) {
-                    await this.rotationRateLimiter.release({key});
-                }
-                throw new AppException("SPACE_ROTATION_RATE_LIMIT", {retryAt});
-            }
-            held.push(budget.key);
+        await budget.reserve(`${prefix}Burst|${spaceId}|${userId}`, this.config.maxSpaceRotationsPerMinute, DateUtils.minutes(1));
+        if (kind !== "stale") {
+            await budget.reserve(`${prefix}|${spaceId}|${userId}`, this.config.maxSpaceRotationsPerHour);
         }
-        return held;
     }
     
     /** Splits recipients into groups and users, after checking each exists in the context under the key given. */

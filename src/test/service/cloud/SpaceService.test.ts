@@ -19,6 +19,7 @@ import { AppException } from "../../../api/AppException";
 import { LadderMath } from "../../../service/cloud/keytree/LadderMath";
 import { DbDuplicateError } from "../../../error/DbDuplicateError";
 import { GroupRotationRateLimiter } from "../../../cluster/master/ipcServices/GroupRotationRateLimiter";
+import { Reservations } from "../../../service/cloud/Reservations";
 import { CacheWithTTL } from "../../../utils/CacheWithTTL";
 import type { Config } from "../../../cluster/common/ConfigUtils";
 import type { GroupEpochs } from "../../../api/main/GroupKeys";
@@ -35,6 +36,14 @@ function entry(keyVersion: number, recipient: types.cloud.SpaceKeyEntry["recipie
 
 /** A space rung's data: 60 bytes, as AES-256-GCM of a 32-byte key with its iv and tag. */
 const RUNG = Buffer.alloc(60, 7).toString("base64") as types.core.Base64;
+
+/** `reserveRotation` as `rotateKey` runs it: into a budget of its own, handed back when one refuses. */
+function reserveOf(service: SpaceService, limiter: GroupRotationRateLimiter) {
+    return (spaceId: string, userId: string, kind: string) => {
+        const budget = new Reservations(limiter, "SPACE_ROTATION_RATE_LIMIT");
+        return budget.unlessCommitted(() => (service as unknown as {reserveRotation: (b: Reservations, s: string, u: string, k: string) => Promise<void>}).reserveRotation(budget, spaceId, userId, kind));
+    };
+}
 
 function refused(f: () => void) {
     assert.throws(f, (e: unknown) => AppException.is(e, "SPACE_KEYS_INVALID"));
@@ -175,7 +184,7 @@ describe("space rotations are rate-limited per user and space", () => {
         const limiter = new GroupRotationRateLimiter(new CacheWithTTL());
         const created = new SpaceService(null as never, null as never, "h" as types.core.Host, null as never, null as never, null as never, limiter,
             {maxSpaceRotationsPerMinute: perMinute, maxSpaceRotationsPerHour: perHour} as Config);
-        const reserve = (created as unknown as {reserveRotation: (spaceId: string, userId: string, kind: "rotate"|"remove") => Promise<string[]>}).reserveRotation.bind(created);
+        const reserve = reserveOf(created, limiter);
         return (spaceId: string, userId: string, kind: "rotate"|"remove" = "rotate") => reserve(spaceId, userId, kind);
     };
     
@@ -208,7 +217,7 @@ describe("which budget a change of a space's key spends", () => {
         const limiter = new GroupRotationRateLimiter(new CacheWithTTL());
         const created = new SpaceService(null as never, null as never, "h" as types.core.Host, null as never, null as never, null as never, limiter,
             {maxSpaceRotationsPerMinute: 10, maxSpaceRotationsPerHour: 2} as Config);
-        const reserve = (kind: "rotate"|"remove") => (created as unknown as {reserveRotation: (s: string, u: string, k: string) => Promise<string[]>}).reserveRotation("s1", "manager", kind);
+        const reserve = (kind: "rotate"|"remove") => reserveOf(created, limiter)("s1", "manager", kind);
         await reserve("rotate");
         await reserve("rotate");
         await assert.rejects(() => reserve("rotate"), (e: unknown) => AppException.is(e, "SPACE_ROTATION_RATE_LIMIT"));
@@ -224,9 +233,9 @@ describe("which budget a change of a space's key spends", () => {
         const limiter = new GroupRotationRateLimiter(new CacheWithTTL());
         const created = new SpaceService(null as never, null as never, "h" as types.core.Host, null as never, null as never, null as never, limiter,
             {maxSpaceRotationsPerMinute: 3, maxSpaceRotationsPerHour: 1} as Config);
-        const reserve = (kind: string) => (created as unknown as {reserveRotation: (s: string, u: string, k: string) => Promise<string[]>}).reserveRotation("s1", "alice", kind);
+        const reserve = (kind: string) => reserveOf(created, limiter)("s1", "alice", kind);
         for (let i = 0; i < 3; i++) {
-            assert.deepStrictEqual(await reserve("stale"), ["spaceRotateStaleBurst|s1|alice"]);
+            await reserve("stale");
         }
         await assert.rejects(() => reserve("stale"), (e: unknown) => AppException.is(e, "SPACE_ROTATION_RATE_LIMIT"));
         await reserve("rotate");
@@ -385,7 +394,6 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
             getForChange: async () => ({space, user: {userId: standing === "manager" ? alice : bob, pubKey: pub, ownGroupIds: [], role: standing}}),
             reserveRotation: async () => {
                 done.push("reserved");
-                return [];
             },
             write: async (_space: unknown, _modifier: unknown, c: Partial<db.space.Space>, keys: (repo: typeof repository) => Promise<void>) => {
                 changes = c;
