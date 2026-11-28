@@ -273,8 +273,7 @@ export namespace space {
     /** One rung of a space's key ladder (`types.cloud.SpaceRung`). Kept for every version, append-only: a span holds
      *  the rung of the rotation that made its version and up to three repairs by managers. */
     export interface SpaceRung {
-        /** `<spaceId>/<atKeyVersion>/<targetKeyVersion>/<seq>`, the seq of the statement whose request brought it
-         *  (rows from before repairs: without the seq). */
+        /** `<spaceId>/<atKeyVersion>/<targetKeyVersion>/<seq>`, the seq of the statement whose request brought it. */
         id: string;
         spaceId: types.space.SpaceId;
         atKeyVersion: number;

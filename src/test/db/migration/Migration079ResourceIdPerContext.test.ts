@@ -15,12 +15,11 @@ import { Migration079ResourceIdPerContext } from "../../../db/migration/Migratio
 import { IOC } from "../../../service/ioc/IOC";
 import { createFake } from "../../testUtils/TestUtils";
 
-it("replaces the global resourceId index of groups and spaces with one per context", async () => {
+it("replaces the global resourceId index of groups with one per context", async () => {
     const calls: unknown[] = [];
     const ioc = createFake<IOC>({
         getMongoDbManager: (() => ({createOrGetCollection: async (name: string) => ({
-            // Only the group collection still has the global index; a fresh install's spaces never had it.
-            indexExists: async () => name === "group",
+            indexExists: async () => true,
             dropIndex: async (index: string) => {
                 calls.push(["drop", name, index]);
             },
@@ -33,6 +32,5 @@ it("replaces the global resourceId index of groups and spaces with one per conte
     assert.deepStrictEqual(calls, [
         ["drop", "group", "clientResourceId_1"],
         ["create", "group", {contextId: 1, clientResourceId: 1}],
-        ["create", "space", {contextId: 1, clientResourceId: 1}],
     ]);
 });

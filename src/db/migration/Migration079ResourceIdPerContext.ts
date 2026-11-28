@@ -13,9 +13,9 @@ import { IOC } from "../../service/ioc/IOC";
 import { MigrationId } from "./MigrationManager";
 
 /**
- * A group's and a space's `clientResourceId` unique per context instead of globally. Their ids are derived from
- * the context and the resourceId, and a resourceId may follow from a public seed, so a global index let a user of
- * one context take a name first in another, or learn that it exists there.
+ * A group's `clientResourceId` unique per context instead of globally. Its id is derived from the context and the
+ * resourceId, and a resourceId may follow from a public seed, so a global index let a user of one context take a
+ * name first in another, or learn that it exists there. (A space's index is per context from the start.)
  */
 export class Migration079ResourceIdPerContext {
     
@@ -24,13 +24,10 @@ export class Migration079ResourceIdPerContext {
     static transaction = false;
     
     static async go(ioc: IOC): Promise<void> {
-        const dbManager = ioc.getMongoDbManager();
-        for (const name of ["group", "space"]) {
-            const collection = await dbManager.createOrGetCollection(name);
-            if (await collection.indexExists("clientResourceId_1")) {
-                await collection.dropIndex("clientResourceId_1");
-            }
-            await collection.createIndex({contextId: 1, clientResourceId: 1}, {unique: true, partialFilterExpression: {clientResourceId: {$exists: true}}});
+        const groups = await ioc.getMongoDbManager().createOrGetCollection("group");
+        if (await groups.indexExists("clientResourceId_1")) {
+            await groups.dropIndex("clientResourceId_1");
         }
+        await groups.createIndex({contextId: 1, clientResourceId: 1}, {unique: true, partialFilterExpression: {clientResourceId: {$exists: true}}});
     }
 }
