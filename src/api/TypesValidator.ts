@@ -24,6 +24,14 @@ export interface CustomValidatorWithLength extends AdvValidator.Types.CustomVali
 
 export class TypesValidator {
     
+    /** What a client may store in a space's metadata plane, counted as the bytes it encoded (base64 decoded). */
+    static readonly SPACE_META_MAX_BYTES = 64 * 1024;
+    /**
+     * What the private plane's envelope may add on top: the Endpoint seals it in a space envelope (version, key
+     * ids, IV, tag and binding), well under 1 KiB; 4 KiB leaves room for its format to grow.
+     */
+    static readonly SPACE_META_ENVELOPE_BYTES = 4 * 1024;
+    
     /** The largest group the protocol accepts. Every group-shaped limit derives from this one number. */
     static readonly MAX_GROUP_MEMBERS = 16384;
     
@@ -77,6 +85,11 @@ export class TypesValidator {
     cloudKeyEntrySet: Validator;
     groupId: Validator;
     groupData: Validator;
+    /** A space's public metadata: at most `SPACE_META_MAX_BYTES` decoded, so a page of spaces stays a few megabytes. */
+    spacePublicMeta: Validator;
+    /** A space's private metadata: `SPACE_META_MAX_BYTES` plus `SPACE_META_ENVELOPE_BYTES` for the envelope it is
+     *  sealed in, decoded. */
+    spacePrivateMeta: Validator;
     groupPubKey: Validator;
     groupTreeNode: Validator;
     groupTreeEdge: Validator;
@@ -88,6 +101,9 @@ export class TypesValidator {
     groupTreeCommitStatement: ObjectValidator;
     groupTreeCommitStatementWithPolicy: ObjectValidator;
     groupArchiveRung: Validator;
+    /** A space rung (`types.cloud.SpaceRung`): one sealed 32-byte key, `iv(12) || ciphertext(32) || tag(16)`, so
+     *  exactly 60 bytes decoded; anything else is no rung a reader could open, only storage spent. */
+    spaceRung: Validator;
     groupGrant: Validator;
     cloudGroupKeyEntrySet: Validator;
     cloudGroupKeyEntrySetForNewGroup: Validator;
@@ -135,7 +151,15 @@ export class TypesValidator {
     kvdbData: Validator;
     kvdbEntryKey: Validator;
     uuidv4: Validator;
-    groupResourceId: Validator;
+    /** A random uuid v4, as every container takes, or the 64 hex digits of a digest: a group or space whose id has to
+     *  follow from something the application already has (the entity it belongs to) names itself by a hash of it. */
+    derivableResourceId: Validator;
+    /** 32 bytes as lowercase hex: a SHA-256 digest. */
+    sha256Hex: Validator;
+    /** A statement's link to the one before: `sha256Hex`, or "" at seq 1. */
+    prevDigest: Validator;
+    groupVisibility: Validator;
+    containerRole: Validator;
     spaceId: Validator;
     stringOrNull: Validator;
     numberOrNull: Validator;
@@ -286,10 +310,11 @@ export class TypesValidator {
             data: this.userKeyData,
         });
         this.groupId = id;
-        this.spaceId = id;
         // Unlike a thread's or a store's, a group's data carries the endpoint's DIO, which names every member —
         // ~19 B each, measured. At 16 KB a group could not pass ~870 members; 1 MB covers all 16 384 seats.
         this.groupData = this.unknown1Mb;
+        this.spacePublicMeta = this.spaceMetaOf(TypesValidator.SPACE_META_MAX_BYTES);
+        this.spacePrivateMeta = this.spaceMetaOf(TypesValidator.SPACE_META_MAX_BYTES + TypesValidator.SPACE_META_ENVELOPE_BYTES);
         this.groupPubKey = this.eccPubCompressed;
         this.groupTreeNode = this.builder.createObject({
             nodeIndex: this.intNonNegative,
@@ -370,12 +395,15 @@ export class TypesValidator {
                 throw new Error(message);
             }
         });
-        const sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
+        this.sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
+        this.prevDigest = this.builder.createOneOf([this.builder.createConst(""), this.sha256Hex]);
+        this.containerRole = this.builder.createEnum(["user", "manager"]);
+        this.groupVisibility = this.builder.createEnum(["members", "context"]);
         const memberList = this.builder.createListWithMaxLength(this.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS);
         // Shape only. Whether each field says what it must is `CommitStatement.validate`'s job.
         this.groupTreeCommitStatement = this.builder.createObject({
             seq: this.builder.min(this.builder.int, 1),
-            prevDigest: hexValidator(/^([0-9a-f]{64})?$/, "Expected \"\" or 64 lowercase hex characters"),
+            prevDigest: this.prevDigest,
             op: this.builder.createEnum(["create", "add", "remove", "selfUpdate", "rotate", "policy", "roles", "reseat"]),
             groupId: this.builder.maxLength(this.builder.string, 128),
             treeVersion: this.intNonNegative,
@@ -383,9 +411,9 @@ export class TypesValidator {
             keyVersion: this.builder.min(this.builder.int, 1),
             groupPubKey: this.groupPubKey,
             rosterVersion: this.builder.min(this.builder.int, 1),
-            rosterHash: sha256Hex,
-            treeHash: sha256Hex,
-            policyHash: sha256Hex,
+            rosterHash: this.sha256Hex,
+            treeHash: this.sha256Hex,
+            policyHash: this.sha256Hex,
             committer: this.cloudUserId,
             committerPubKey: this.cloudUserPubKey,
             committerSeat: this.intNonNegative,
@@ -393,7 +421,7 @@ export class TypesValidator {
                 nodeIndex: this.intNonNegative,
                 generation: this.intNonNegative,
                 publicKey: this.eccPubCompressed,
-                subtreeHash: sha256Hex,
+                subtreeHash: this.sha256Hex,
             }), maxCommitNodes),
             addedUsers: memberList,
             addedManagers: memberList,
@@ -403,11 +431,16 @@ export class TypesValidator {
         this.groupArchiveRung = this.builder.createObject({
             atKeyVersion: this.builder.min(this.builder.int, 1),
             targetKeyVersion: this.builder.min(this.builder.int, 1),
-            data: this.userKeyData,
+            data: this.builder.maxLength(this.base64, 4096),
+        });
+        this.spaceRung = this.builder.createObject({
+            atKeyVersion: this.builder.min(this.builder.int, 1),
+            targetKeyVersion: this.builder.min(this.builder.int, 1),
+            data: this.builder.length(this.base64, 60),
         });
         this.groupGrant = this.builder.createObject({
             groupId: this.groupId,
-            role: this.builder.createEnum(["user", "manager"]),
+            role: this.containerRole,
         });
         this.cloudGroupKeyEntrySet = this.builder.createObject({
             group: this.groupId,
@@ -523,8 +556,6 @@ export class TypesValidator {
         this.containerWithoutItemPolicy = this.builder.addFields(this.itemPolicy, {
             updatePolicy: policyEntry,
             rotateKeys: policyEntry,
-            addMembers: policyEntry,
-            removeMembers: policyEntry,
             creatorHasToBeManager: policyEntry,
             updaterCanBeRemovedFromManagers: policyEntry,
             ownerCanBeRemovedFromManagers: policyEntry,
@@ -534,14 +565,26 @@ export class TypesValidator {
         this.containerPolicy = this.builder.addFields(this.containerWithoutItemPolicy, {
             item: this.builder.optional(this.itemPolicy),
         });
-        // A creation's and a policy commit's statement carries the policy it signs (`policyHash`); defined here
-        // because the policy validators are.
-        this.groupTreeCommitStatement = this.builder.addFields(this.groupTreeCommitStatement, {
-            policy: this.builder.optional(this.containerPolicy),
+        // A creation's and a policy commit's statement carries the rules it signs (`policyHash`): closed enums, all
+        // eight required, nothing else. A rule that could be left out or misspelt would hash as something no client
+        // meant to sign.
+        const who = this.builder.createEnum(["managers", "members", "nobody"]);
+        const groupRules = this.builder.createObject({
+            addMembers: who,
+            removeMembers: who,
+            replaceMemberKeys: who,
+            changeRoles: who,
+            changeRules: who,
+            changeVisibility: who,
+            editPublicMeta: who,
+            editPrivateMeta: who,
         });
-        // Required where the op is `create` or `policy`, so the service never hashes a policy nobody sent.
+        this.groupTreeCommitStatement = this.builder.addFields(this.groupTreeCommitStatement, {
+            policy: this.builder.optional(groupRules),
+        });
+        // Required where the op is `create` or `policy`, so the service never hashes rules nobody sent.
         this.groupTreeCommitStatementWithPolicy = this.builder.addFields(this.groupTreeCommitStatement, {
-            policy: this.containerPolicy,
+            policy: groupRules,
         });
         this.contextPolicy = this.builder.addFields(this.itemPolicy, {
             thread: this.builder.optional(this.containerPolicy),
@@ -590,18 +633,9 @@ export class TypesValidator {
                 throw new Error("Value has to be uuid v4");
             }
         });
-        this.groupResourceId = this.builder.createCustom((value) => {
-            // A random uuid v4, as every container takes, or the 64 hex digits of a digest: a group whose id has to
-            // follow from something the application already has (the entity it belongs to) names itself by a hash
-            // of that, and every client computes the same one.
-            if (typeof value !== "string") {
-                throw new Error("Expected string");
-            }
-            const uuidv4Regex = /^[0-9A-F]{8}-[0-9A-F]{4}-[4][0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i;
-            if (!uuidv4Regex.test(value) && !/^[0-9a-f]{64}$/.test(value)) {
-                throw new Error("Value has to be uuid v4 or 64 lowercase hex digits");
-            }
-        });
+        this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
+        // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
+        this.spaceId = this.sha256Hex;
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);
@@ -635,6 +669,20 @@ export class TypesValidator {
                     acls: acls,
                 }),
             ]), maxEntryLength),
+        });
+    }
+    
+    /**
+     * A space metadata validator measuring what was encoded: a base64 string counts its decoded bytes, so the cap is
+     * the client's own size and not three quarters of it. Anything else is counted as is.
+     */
+    private spaceMetaOf(maxBytes: number) {
+        return this.builder.createCustom(value => {
+            const b64 = typeof value === "string" ? StringChecker.getBase64Info(value) : {valid: false as const};
+            const size = b64.valid ? b64.length : this.getValueSize(value, "<root>");
+            if (size > maxBytes) {
+                throw new Error("Invalid length! Expected max " + maxBytes + " bytes, get " + size);
+            }
         });
     }
     

@@ -41,10 +41,11 @@ it("tells the members of a removed group that they were removed", async () => {
 
 it("tells the backend a space was deleted with its context, under the solution the context had", async () => {
     const toBackend: unknown[] = [];
+    const toRecipients: unknown[] = [];
     const jobs: Promise<void>[] = [];
     const service = new SpaceNotificationService(
         {addJob: (f: () => Promise<void>) => jobs.push(f())} as never,
-        {sendCloudEventAtChannel: () => undefined} as never,
+        {sendCloudEventAtChannel: (_keys: unknown, target: {channel: string}, event: {channel: string, type: string}) => toRecipients.push([target.channel, event.channel, event.type])} as never,
         {
             createContextRepository: () => ({get: async () => null}),
             createGroupRepository: () => ({getGranteeView: async () => ({groupsByUser: new Map()})}),
@@ -55,4 +56,5 @@ it("tells the backend a space was deleted with its context, under the solution t
     service.sendDeletedSpace({id: "s", contextId: "c", groups: [], users: []} as unknown as db.space.Space, "sol" as types.cloud.SolutionId);
     await Promise.all(jobs);
     assert.deepStrictEqual(toBackend, [["sol", "spaceDeleted"]]);
+    assert.deepStrictEqual(toRecipients, [["context/spaces/delete", "context", "spaceDeleted"]], "the same event to the recipients");
 });

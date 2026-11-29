@@ -15,8 +15,9 @@ import { testData } from "../../datasets/testData";
 import * as types from "../../../types";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { buildTree, creationStatement, registerUserKey, useRealNodeKeys } from "../../testUtils/TreeFixtures";
-import { signSpaceStatement } from "../../testUtils/SpaceFixtures";
-import { SpaceService } from "../../../service/cloud/SpaceService";
+import { createStatement, signSpaceStatement } from "../../testUtils/SpaceFixtures";
+import { Roster } from "../../../service/cloud/SpaceStatement";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 /**
  * What an application's backend reads of groups and spaces: enough to decide whether a write may be stored
@@ -38,7 +39,7 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
     
     @Test()
     async shouldServeWhatABackendNeedsToDecideWhetherToStoreAWrite() {
-        const groupId = await this.createGroup({addMembers: "user" as types.cloud.PolicyEntry});
+        const groupId = await this.createGroup({addMembers: "members"});
         const spaceId = await this.createSpace(groupId);
         
         // The check a backend makes before it stores an envelope: is the author in, and is the epoch current.
@@ -54,7 +55,7 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         assert(group.contextId === testData.contextId && group.creator === me, "identity mismatch");
         assert(group.keyVersion === 1 && group.rosterVersion === 1 && group.lastCommitSeq === 1, "counters of a new group");
         assert(JSON.stringify(group.members) === JSON.stringify([{userId: me, pubKey: myPub, role: "manager"}, {userId: bob, pubKey: bobPub, role: "user"}]), `members mismatch: ${JSON.stringify(group.members)}`);
-        assert(JSON.stringify(group.rules) === JSON.stringify({addMembers: "user", removeMembers: "manager", updateMeta: "manager"}), `rules mismatch: ${JSON.stringify(group.rules)}`);
+        assert(JSON.stringify(group.rules) === JSON.stringify({...CommitStatement.DEFAULT_RULES, addMembers: "members"}), `rules mismatch: ${JSON.stringify(group.rules)}`);
         assert(group.visibleTo === "members" && group.publicMeta === "PUB", "visibility or public metadata mismatch");
         for (const field of ["privateMeta", "treeNodes", "treeEdges", "groupKeys", "data", "history", "policy"]) {
             assert(!(field in group), `group/getGroup must not serve '${field}'`);
@@ -63,7 +64,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         // The same decision for a space: is the author a recipient, and is the write under the current key.
         const {space} = await this.plainApis.spaceApi.getSpace({spaceId});
         assert(space.keyVersion === 1 && !space.keyIsStale, "a new space is at key version 1 and fresh");
-        assert(space.users.some(u => u.userId === me) && space.groups.some(g => g.groupId === groupId && g.groupKeyVersion === 1), "recipients mismatch");
+        const {groupPubKey} = (await this.apis.contextApi.groupGet({groupId, scope: "full"})).group;
+        assert(space.users.some(u => u.userId === me) && space.groups.some(g => g.groupId === groupId && g.groupKeyVersion === 1 && g.groupPubKey === groupPubKey), "recipients mismatch");
         assert(space.publicMeta === "public", "public metadata mismatch");
         for (const field of ["keys", "privateMeta", "keyId"]) {
             assert(!(field in space), `space/getSpace must not serve '${field}'`);
@@ -92,8 +94,9 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         const ofMe = await this.plainApis.groupApi.listGroupsOfUser({contextId: testData.contextId, userId: me, ...page});
         assert(ofMe.list.filter(g => [first, second].includes(g.groupId)).every(g => g.role === "manager" && g.isLastManager), "janek is the only manager of both");
         
-        const {commits} = await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 0, limit: 10});
+        const {commits, genesisUsers, genesisManagers} = await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 0, limit: 10});
         assert(commits.length === 1 && commits[0].seq === 1 && commits[0].op === "create" && commits[0].committer === me, "the creation statement should be served");
+        assert(JSON.stringify([genesisUsers, genesisManagers]) === JSON.stringify([[bob], [me]]), `the genesis roster should come with seq 1: ${JSON.stringify([genesisUsers, genesisManagers])}`);
         assert((await this.plainApis.groupApi.listGroupCommits({groupId: first, fromSeq: 1, limit: 10})).commits.length === 0, "nothing after the latest");
         
         const missing = "no-such-group" as types.group.GroupId;
@@ -106,16 +109,14 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         const data = Buffer.from("wrap").toString("base64") as types.core.Base64;
         const resourceId = this.helpers.generateResourceId();
         const group = (await this.apis.contextApi.groupGet({groupId, scope: "full"})).group;
+        const roster: Roster = {
+            groups: [{groupId, role: "user", groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
+            users: [{userId: me, pubKey: myPub, role: "manager"}],
+        };
         const res = await this.apis.contextApi.spaceCreate({
             contextId: testData.contextId,
             resourceId: resourceId,
-            statement: signSpaceStatement({
-                spaceId: SpaceService.spaceId(testData.contextId, resourceId), contextId: testData.contextId, seq: 1, prevDigest: "", op: "create",
-                date: Date.now(), keyVersion: 1, keyCommit: "00".repeat(32),
-                groups: [{groupId, role: "user", groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
-                users: [{userId: me, pubKey: myPub, role: "manager"}],
-                signer: me, signerPubKey: myPub, via: "",
-            }, ECUtils.fromWIF(testData.userPrivKey as types.core.EccWif)!),
+            statement: signSpaceStatement(createStatement(testData.contextId, resourceId, roster, me, myPub), ECUtils.fromWIF(testData.userPrivKey as types.core.EccWif)!),
             recipients: [{userId: me, pubKey: myPub, role: "manager"}, {groupId, role: "user"}],
             keyId: "space-key-1" as types.core.KeyId,
             keys: [
@@ -128,7 +129,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         return res.spaceId;
     }
     
-    private async createGroup(policy: types.cloud.ContainerPolicy = {}, withBob = true): Promise<types.group.GroupId> {
+    private async createGroup(changes: Partial<types.cloud.GroupRules> = {}, withBob = true): Promise<types.group.GroupId> {
+        const policy = {...CommitStatement.DEFAULT_RULES, ...changes};
         this.helpers.authorizePlainApi();
         if (!this.bobAdded) {
             const res = await this.plainApis.contextApi.addUserToContext({contextId: testData.contextId, userId: bob, userPubKey: bobPub, acl: "ALLOW ALL" as types.cloud.ContextAcl});

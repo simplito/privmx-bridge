@@ -13,7 +13,8 @@ import type * as elliptic from "elliptic";
 import * as types from "../../types";
 import { Crypto } from "../../utils/crypto/Crypto";
 import { ECUtils } from "../../utils/crypto/ECUtils";
-import { SpaceStatement } from "../../service/cloud/SpaceStatement";
+import { Roster, SpaceStatement } from "../../service/cloud/SpaceStatement";
+import { SpaceService } from "../../service/cloud/SpaceService";
 
 export type UnsignedSpaceStatement = Omit<types.cloud.SpaceStatement, "signature"|"viaSignature">;
 
@@ -27,5 +28,15 @@ export function signSpaceStatement(unsigned: UnsignedSpaceStatement, signer: ell
         ...unsigned,
         signature: sign(signer, SpaceStatement.signedBytes(unsigned)),
         viaSignature: viaKey ? sign(viaKey, SpaceStatement.viaBytes(unsigned)) : "",
+    };
+}
+
+/** Statement 1 (op `create`), unsigned, of the space `resourceId` names in the context: `roster` is everybody added. */
+export function createStatement(contextId: types.context.ContextId, resourceId: types.core.ClientResourceId, roster: Roster,
+    signer: types.cloud.UserId, signerPubKey: types.cloud.UserPubKey, keyCommit = "00".repeat(32)): UnsignedSpaceStatement {
+    return {
+        spaceId: SpaceService.spaceId(contextId, resourceId), contextId, seq: 1, prevDigest: "", op: "create", date: Date.now(), keyVersion: 1, keyCommit,
+        addedGroups: roster.groups, addedUsers: roster.users, removedGroups: [], removedUsers: [], refreshedGroups: [],
+        rosterHash: SpaceStatement.rosterHash(roster).toString("hex"), signer, signerPubKey, via: "",
     };
 }

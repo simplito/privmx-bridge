@@ -17,8 +17,8 @@ import { GroupService, ManagementGroupView } from "../../../service/cloud/GroupS
 import { AuthorizationDetector } from "../../../service/auth/AuthorizationDetector";
 import { AuthorizationHolder } from "../../../service/auth/AuthorizationHolder";
 import { AppException } from "../../AppException";
-import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 import * as types from "../../../types";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 /**
  * What an application's backend reads of groups: their state in the clear, and their signed statements. It
@@ -52,11 +52,7 @@ export class ManagementGroupApi extends ManagementBaseApi implements managementG
                 ...group.managers.map(userId => member(userId, "manager")),
                 ...group.users.filter(userId => !group.managers.includes(userId)).map(userId => member(userId, "user")),
             ],
-            rules: {
-                addMembers: CommitStatement.resolveMemberRule(group.policy, "addMembers"),
-                removeMembers: CommitStatement.resolveMemberRule(group.policy, "removeMembers"),
-                updateMeta: CommitStatement.resolve(group.policy, "update"),
-            },
+            rules: CommitStatement.isRules(group.policy) ? group.policy : undefined,
             visibleTo: group.visibleTo ?? "members",
             publicMeta: view.publicMeta,
         };
@@ -91,8 +87,8 @@ export class ManagementGroupApi extends ManagementBaseApi implements managementG
     @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST"] })
     async listGroupCommits(model: managementGroupApi.ListGroupCommitsModel): Promise<managementGroupApi.ListGroupCommitsResult> {
         this.validateScope("group");
-        const {commits} = await this.groupService.getTreeCommits(this.getPlainUser(), model.groupId, model.fromSeq, model.fromSeq + model.limit);
-        return {commits};
+        const {commits, genesis} = await this.groupService.getTreeCommits(this.getPlainUser(), model.groupId, model.fromSeq, model.fromSeq + model.limit);
+        return {commits, ...(genesis ? {genesisUsers: genesis.users, genesisManagers: genesis.managers} : {})};
     }
     
     @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_IN_USE"] })

@@ -24,8 +24,8 @@ export interface Space {
     createDate: types.core.Timestamp;
     /** Last modification date */
     lastModificationDate: types.core.Timestamp;
-    /** Groups the space's key is wrapped for, with the group epoch the current key was wrapped to */
-    groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number}[];
+    /** Groups the space's key is wrapped for, with the group epoch (and its public key) the current key was wrapped to */
+    groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number; groupPubKey: types.cloud.GroupPubKey}[];
     /** Users the space's key is wrapped for */
     users: {userId: types.cloud.UserId; pubKey: types.cloud.UserPubKey; role: types.cloud.ContainerRole}[];
     /** Current version of the space's key: what a write has to have been made under */

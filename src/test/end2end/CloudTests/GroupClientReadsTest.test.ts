@@ -122,7 +122,7 @@ export class GroupClientReadsTests extends BaseTestSet {
         const asOutsider = await outsider.groupGetMany({groupIds: [first]});
         assert("error" in asOutsider.results[0] && asOutsider.results[0].error.code === ERROR_CODES.ACCESS_DENIED.code, "a non-member gets an error entry");
         
-        assert((await this.apis.contextApi.groupGetMany({groupIds: []})).results.length === 0, "no ids, no results");
+        await shouldThrowErrorWithCode2(() => this.apis.contextApi.groupGetMany({groupIds: []}), "INVALID_PARAMS");
         await shouldThrowErrorWithCode2(
             () => this.apis.contextApi.groupGetMany({groupIds: new Array(129).fill(first)}),
             "INVALID_PARAMS",

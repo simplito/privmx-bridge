@@ -31,12 +31,14 @@ export type AclFunctionNameX =
     | "context/groupSetRoles"
     | "context/groupSelfUpdate"
     | "context/groupCutEra"
+    // No call any more: kept only so a stored 3.1.0 ACL naming it still validates.
     | "context/groupPruneArchive"
     | "context/groupRepairRung"
     | "context/groupDelete"
     | "context/groupSendCustomEvent"
     | "context/spaceGet"
     | "context/spaceGetStatements"
+    | "context/spaceGetKeyArchive"
     | "context/spaceList"
     | "context/spaceCreate"
     | "context/spaceDelete"
@@ -169,6 +171,7 @@ export class CloudAclChecker {
             "context/groupGetPublicKey": ["groupId"],
             "context/spaceGet": ["spaceId"],
             "context/spaceGetStatements": ["spaceId"],
+            "context/spaceGetKeyArchive": ["spaceId"],
             "context/spaceList": [],
         } as types.cloud.AclFunctions;
         this.groups.set("context/READ" as types.cloud.AclGroupName, contextRead);

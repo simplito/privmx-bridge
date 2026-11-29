@@ -25,7 +25,7 @@ const space: managementSpaceApi.Space = {
     creator: "john" as types.cloud.UserId,
     createDate: 1715959261142 as types.core.Timestamp,
     lastModificationDate: 1715959261142 as types.core.Timestamp,
-    groups: [{groupId: "9a1c3f7d2b6e4a8c0d5f1e3b7a9c2d4f6e8b0a1c3d5e7f9a2b4c6d8e0f1a3b5c" as types.group.GroupId, role: "user", groupKeyVersion: 3}],
+    groups: [{groupId: "9a1c3f7d2b6e4a8c0d5f1e3b7a9c2d4f6e8b0a1c3d5e7f9a2b4c6d8e0f1a3b5c" as types.group.GroupId, role: "user", groupKeyVersion: 3, groupPubKey: "02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" as types.cloud.GroupPubKey}],
     users: [{userId: "john" as types.cloud.UserId, pubKey: "51ciywf5ZfrZ1qoyoXEKc1oKBE1x9mXNLCw6EKtzV6SJnVjDF9" as types.cloud.UserPubKey, role: "manager"}],
     keyVersion: 2,
     keyIsStale: false,

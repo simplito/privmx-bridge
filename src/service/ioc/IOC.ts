@@ -241,6 +241,8 @@ export class IOC {
     protected turnCredentialsService?: TurnCredentialsService;
     protected contextNotificationService?: ContextNotificationService;
     protected managementKvdbApiValidator?: ManagementKvdbApiValidator;
+    protected managementGroupApiValidator?: ManagementGroupApiValidator;
+    protected managementSpaceApiValidator?: ManagementSpaceApiValidator;
     protected kvdbService?: KvdbService;
     protected kvdbNotificationService?: KvdbNotificationService;
     protected kvdbConverter?: KvdbConverter;
@@ -753,6 +755,14 @@ export class IOC {
         return this.managementKvdbApiValidator;
     }
     
+    getManagementGroupApiValidator() {
+        return this.managementGroupApiValidator ??= new ManagementGroupApiValidator(this.getTypesValidator());
+    }
+    
+    getManagementSpaceApiValidator() {
+        return this.managementSpaceApiValidator ??= new ManagementSpaceApiValidator(this.getTypesValidator());
+    }
+    
     getPlainApiResolver() {
         if (this.plainApiResolver == null) {
             this.plainApiResolver = new ApiResolver();
@@ -780,13 +790,13 @@ export class IOC {
                 e.ioc.getSolutionService(),
             ));
             this.plainApiResolver.registerApiWithPrefix("group/", ManagementGroupApi, e => new ManagementGroupApi(
-                new ManagementGroupApiValidator(e.ioc.getTypesValidator()),
+                e.ioc.getManagementGroupApiValidator(),
                 e.getAuthorizationDetector(),
                 e.getAuthorizationHolder(),
                 e.ioc.getGroupService(),
             ));
             this.plainApiResolver.registerApiWithPrefix("space/", ManagementSpaceApi, e => new ManagementSpaceApi(
-                new ManagementSpaceApiValidator(e.ioc.getTypesValidator()),
+                e.ioc.getManagementSpaceApiValidator(),
                 e.getAuthorizationDetector(),
                 e.getAuthorizationHolder(),
                 e.ioc.getSpaceService(),
@@ -1162,6 +1172,8 @@ export class IOC {
                 this.workerRegistry.getCloudAclChecker(),
                 this.getCloudAccessValidator(),
                 this.getSpaceNotificationService(),
+                this.workerRegistry.getGroupRotationRateLimiter(),
+                this.workerRegistry.getConfig(),
             );
         }
         return this.spaceService;

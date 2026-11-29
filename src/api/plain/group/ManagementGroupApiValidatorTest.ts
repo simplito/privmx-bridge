@@ -34,9 +34,14 @@ const group: managementGroupApi.Group = {
         {userId: "alice" as types.cloud.UserId, pubKey: pubKey, role: "user"},
     ],
     rules: {
-        addMembers: "user" as types.cloud.PolicyEntry,
-        removeMembers: "manager" as types.cloud.PolicyEntry,
-        updateMeta: "manager" as types.cloud.PolicyEntry,
+        addMembers: "members",
+        removeMembers: "managers",
+        replaceMemberKeys: "managers",
+        changeRoles: "managers",
+        changeRules: "managers",
+        changeVisibility: "managers",
+        editPublicMeta: "members",
+        editPrivateMeta: "managers",
     },
     visibleTo: "members",
     publicMeta: "AAECAwQ=",
@@ -94,6 +99,8 @@ export const test = testApi("client", "group/", ManagementGroupApi, new Manageme
             removed: [],
             signature: "H3A2pG0rLwq8b1lQzT7S1x0dYcVn5mKe4uJfWgRkPq2sXhZyBtNvCaMoIiEeUuDdFf0GgHhJjKkLlZzXxCcVvBbNnMm=" as types.core.EccSignature,
         }],
+        genesisUsers: [],
+        genesisManagers: ["john" as types.cloud.UserId],
     });
     call("deleteGroup", api => api.deleteGroup({
         groupId: groupId,
