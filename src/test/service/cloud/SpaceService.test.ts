@@ -306,7 +306,7 @@ describe("the rungs of a space are served a page of key versions at a time", () 
     it("SECURITY: spaceGet serves the current version only, never every version", async () => {
         const {created, calls} = service();
         await created.getSpace({} as never, id);
-        assert.deepStrictEqual([...(calls.getKeys[0][3] as Map<string, number>)], [["s1", 10]]);
+        assert.deepStrictEqual([...(calls.getKeys[0][2] as Map<string, number>)], [["s1", 10]]);
     });
     
     it("pages by key version, says where to continue, and checks the archive's own ACL entry", async () => {
