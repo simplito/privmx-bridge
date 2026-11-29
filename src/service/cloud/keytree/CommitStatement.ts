@@ -167,12 +167,14 @@ export class CommitStatement {
      * emit 27 (native) or 27..30 (web).
      */
     static verifySignature(cs: types.cloud.GroupTreeCommitStatement): boolean {
+        return CommitStatement.verifyCompact(cs.committerPubKey, cs.signature, CommitStatement.signedBytes(cs));
+    }
+    
+    /** A compact signature over sha256(bytes) whose header byte is one the native Endpoint verifies; shared with spaces. */
+    static verifyCompact(pubKey: string, signature: string, bytes: Buffer): boolean {
         try {
-            const header = Buffer.from(cs.signature, "base64")[0];
-            if (header < 27 || header > 42) {
-                return false;
-            }
-            return ECUtils.verifySignature2(cs.committerPubKey, cs.signature, Crypto.sha256(CommitStatement.signedBytes(cs)));
+            const header = Buffer.from(signature, "base64")[0];
+            return header >= 27 && header <= 42 && ECUtils.verifySignature2(pubKey as types.core.EccPubKey, signature as types.core.EccSignature, Crypto.sha256(bytes));
         }
         catch {
             return false;

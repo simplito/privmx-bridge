@@ -49,6 +49,7 @@ export class GroupRepository {
     private static readonly EPOCH_PROJECTION: {[K in Exclude<keyof db.group.GroupEpochFields, "id">]: 1} = {
         contextId: 1,
         keyVersion: 1,
+        groupPubKey: 1,
     };
     
     /** Mirrors `db.group.GroupGranteeFields`; see there for why this read is kept this narrow. */
@@ -141,7 +142,7 @@ export class GroupRepository {
      * Verifies that all given groups exist in the given context (mirrors CloudKeyService.checkUsersExistance).
      *
      * Reuses the epoch projection rather than declaring one for `contextId` alone: an existence check reads an id
-     * and a context, and one spare int is cheaper than a fourth projection to keep in step with the document.
+     * and a context, and two spare small fields are cheaper than another projection to keep in step with the document.
      */
     async checkGroupsExistence(contextId: types.context.ContextId, groupIds: types.group.GroupId[]) {
         if (groupIds.length === 0) {
@@ -647,8 +648,7 @@ export class GroupRepository {
         if (groupIds.length === 0) {
             return map;
         }
-        const groups = await this.repository.getMultiProjected<Pick<db.group.Group, "id"|"contextId"|"keyVersion"|"groupPubKey">>(
-            Utils.unique(groupIds), {contextId: 1, keyVersion: 1, groupPubKey: 1});
+        const groups = await this.repository.getMultiProjected<db.group.GroupEpochFields>(Utils.unique(groupIds), GroupRepository.EPOCH_PROJECTION);
         for (const g of groups) {
             if (g.contextId === contextId) {
                 map.set(g.id, {keyVersion: g.keyVersion, groupPubKey: g.groupPubKey});

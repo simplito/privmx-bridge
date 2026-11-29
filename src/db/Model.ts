@@ -355,11 +355,11 @@ export namespace group {
         |"rosterVersion"|"keyVersion"|"policy"|"visibleTo">;
     
     /**
-     * All `GroupRepository.getKeyVersions` reads. Deliberately the three smallest fields on the document: it is
-     * asked on every container read and on every item write, and everything it leaves out (`keys`, `groupKeys`,
+     * All `GroupRepository.getKeyHeads` (and so `getKeyVersions`) reads. Deliberately small, fixed-size fields: it
+     * is asked on every container read and on every item write, and everything it leaves out (`keys`, `groupKeys`,
      * `leafAssignment`) is what grows with the group's membership and history.
      */
-    export type GroupEpochFields = Pick<Group, "id"|"contextId"|"keyVersion">;
+    export type GroupEpochFields = Pick<Group, "id"|"contextId"|"keyVersion"|"groupPubKey">;
     
     /**
      * All `GroupRepository.getGranteeView` reads. The rosters it does need, and nothing else: it runs on every

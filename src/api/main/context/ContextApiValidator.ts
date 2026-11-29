@@ -275,7 +275,7 @@ export class ContextApiValidator extends BaseValidator {
         this.registerMethod("spaceGetKeyArchive", this.builder.createObject({
             id: this.tv.spaceId,
             ...this.archiveWindow(),
-            limit: this.builder.optional(this.builder.range(this.builder.int, 1, 256)),
+            limit: this.builder.optional(this.builder.range(this.builder.int, 1, SpaceService.ARCHIVE_PAGE_VERSIONS)),
         }));
         this.registerMethod("spaceGetStatements", this.builder.createObject({
             id: this.tv.spaceId,

@@ -75,7 +75,10 @@ export class SpaceNotificationService {
         this.send(space, "spaceCreated", this.changedData(space, "created"));
     }
     
-    /** @param alsoUsers and @param alsoGroups recipients no longer in the space, told once more so their clients can let go. */
+    /**
+     * @param alsoUsers users no longer in the space, told once more so their clients can let go.
+     * @param alsoGroups groups no longer in the space, likewise.
+     */
     sendUpdatedSpace(space: db.space.SpaceNotice, changeKind: contextApi.SpaceChangeKind, alsoUsers: types.cloud.UserId[] = [], alsoGroups: types.group.GroupId[] = []) {
         this.send(space, "spaceUpdated", this.changedData(space, changeKind), {users: alsoUsers, groups: alsoGroups});
     }

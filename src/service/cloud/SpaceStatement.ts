@@ -11,7 +11,7 @@ limitations under the License.
 
 import * as types from "../../types";
 import { Crypto } from "../../utils/crypto/Crypto";
-import { ECUtils } from "../../utils/crypto/ECUtils";
+import { CommitStatement } from "./keytree/CommitStatement";
 import { ByteWriter } from "./keytree/ByteWriter";
 
 /** A space's recipients, whole: what its document holds and what `rosterHash` binds. */
@@ -107,24 +107,13 @@ export class SpaceStatement {
         ])).toString("hex");
     }
     
-    /** The header byte is held to what the native Endpoint verifies, as for a group's statement. */
-    private static verify(pubKey: string, signature: string, bytes: Buffer): boolean {
-        try {
-            const header = Buffer.from(signature, "base64")[0];
-            return header >= 27 && header <= 42 && ECUtils.verifySignature2(pubKey as types.core.EccPubKey, signature as types.core.EccSignature, Crypto.sha256(bytes));
-        }
-        catch {
-            return false;
-        }
-    }
-    
     /** Against the key the statement names itself; that it is the caller's key is checked beside this. */
     static verifySignature(st: types.cloud.SpaceStatement): boolean {
-        return SpaceStatement.verify(st.signerPubKey, st.signature, SpaceStatement.signedBytes(st));
+        return CommitStatement.verifyCompact(st.signerPubKey, st.signature, SpaceStatement.signedBytes(st));
     }
     
     static verifyViaSignature(st: types.cloud.SpaceStatement, groupPubKey: types.cloud.GroupPubKey): boolean {
-        return SpaceStatement.verify(groupPubKey, st.viaSignature, SpaceStatement.viaBytes(st));
+        return CommitStatement.verifyCompact(groupPubKey, st.viaSignature, SpaceStatement.viaBytes(st));
     }
     
     /**

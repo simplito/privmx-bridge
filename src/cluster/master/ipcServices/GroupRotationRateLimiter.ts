@@ -16,8 +16,8 @@ import { DateUtils } from "../../../utils/DateUtils";
 import * as types from "../../../types";
 
 /**
- * Cross-worker (IPC) sliding-window rate limiter for group key rotations.
- * Keyed by whatever the caller passes; `GroupService.rateLimitKey` keeps a separate budget per member and
+ * Cross-worker (IPC) sliding-window rate limiter for group and space key rotations.
+ * Keyed by whatever the caller passes; `GroupService.rateLimitKey` (and `SpaceService`'s keys) keep a separate budget per member and
  * per kind of operation, so no member can spend another's. The state lives in the master process so the cap is global
  * across worker processes (an in-worker Map would only cap per worker). Modeled on NonceMap.
  */

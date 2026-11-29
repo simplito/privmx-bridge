@@ -94,11 +94,11 @@ export class SpaceRepository {
      * The wrapped keys of the given spaces that the caller can open: its own and those of its groups.
      * @param atVersions a space's id to the one key version wanted of it.
      */
-    async getKeys(spaceIds: types.space.SpaceId[], userId: types.cloud.UserId, groupIds: types.group.GroupId[], atVersions: Map<types.space.SpaceId, number>) {
-        if (spaceIds.length === 0) {
+    async getKeys(userId: types.cloud.UserId, groupIds: types.group.GroupId[], atVersions: Map<types.space.SpaceId, number>) {
+        if (atVersions.size === 0) {
             return [];
         }
-        return this.keys.query(q => q.orList(spaceIds.map(id => q.and(q.eq("spaceId", id), q.eq("keyVersion", atVersions.get(id)!),
+        return this.keys.query(q => q.orList([...atVersions].map(([id, keyVersion]) => q.and(q.eq("spaceId", id), q.eq("keyVersion", keyVersion),
             q.or(q.eq("userId", userId), q.in("groupId", groupIds)))))).sort("keyVersion", true).array();
     }
     

@@ -14,7 +14,7 @@ import * as db from "../../db/Model";
 import { AppException } from "../../api/AppException";
 import { RepositoryFactory } from "../../db/RepositoryFactory";
 import { CloudUser, Executor } from "../../CommonTypes";
-import { CloudAclChecker } from "./CloudAclChecker";
+import { AclFunctionNameX, CloudAclChecker } from "./CloudAclChecker";
 import { CloudAccessValidator } from "./CloudAccessValidator";
 import { DbDuplicateError } from "../../error/DbDuplicateError";
 import { ActiveUsersMap } from "../../cluster/master/ipcServices/ActiveUsers";
@@ -37,8 +37,7 @@ import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel
 
 type Caller = {userId: types.cloud.UserId, pubKey: types.cloud.UserPubKey, ownGroupIds: types.group.GroupId[]};
 
-type SpaceAcl = "context/spaceGetStatements"|"context/spaceGetKeyArchive"|"context/spaceGet"|"context/spaceList"|"context/spaceCreate"|"context/spaceDelete"|"context/spaceAddRecipients"
-    |"context/spaceRemoveRecipients"|"context/spaceRotateKey"|"context/spaceUpdatePublicMeta"|"context/spaceUpdatePrivateMeta";
+type SpaceAcl = Extract<AclFunctionNameX, `context/space${string}`>;
 
 /** A space with what one caller is served of it. `keys` is empty for a caller that is not a user. */
 export interface SpaceView {
@@ -315,7 +314,7 @@ export class SpaceService extends BaseContainerService {
         }
         const groupEpochs = await this.getGroupEpochs(spaces[0].contextId, spaces);
         const keys = caller
-            ? await this.repositoryFactory.createSpaceRepository().getKeys(spaces.map(s => s.id), caller.userId, caller.ownGroupIds,
+            ? await this.repositoryFactory.createSpaceRepository().getKeys(caller.userId, caller.ownGroupIds,
                 new Map(spaces.map(s => [s.id, s.keyVersion])))
             : [];
         return spaces.map(space => ({space, keys: keys.filter(k => k.spaceId === space.id), keyIsStale: SpaceService.isStale(space, groupEpochs)}));

@@ -678,9 +678,8 @@ export class TypesValidator {
      */
     private spaceMetaOf(maxBytes: number) {
         return this.builder.createCustom(value => {
-            const size = typeof value === "string" && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
-                ? Buffer.byteLength(value, "base64")
-                : this.getValueSize(value, "<root>");
+            const b64 = typeof value === "string" ? StringChecker.getBase64Info(value) : {valid: false as const};
+            const size = b64.valid ? b64.length : this.getValueSize(value, "<root>");
             if (size > maxBytes) {
                 throw new Error("Invalid length! Expected max " + maxBytes + " bytes, get " + size);
             }

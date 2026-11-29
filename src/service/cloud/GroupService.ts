@@ -1193,7 +1193,7 @@ export class GroupService extends BaseContainerService {
      * `rotate` and `remove` advance the epoch (a rotation, which any member may do, also spends `rotateBurst`,
      * `maxGroupRotationsPerMinute` a minute) and stale every container granted to the group; `selfUpdate`
      * moves no epoch but writes the tree (and shares the per-group `selfUpdate|<groupId>` too); `policy` counts
-     * policy commits; `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
+     * rule commits and `setRoles` calls; `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
      * bridge refused after hashing the tree, `stale` lost races (`chargingRefusals`).
      */
     private static rateLimitKey(budget: "rotate"|"rotateBurst"|"remove"|"selfUpdate"|"repair"|"policy"|"refused"|"stale", groupId: types.group.GroupId, userId: types.cloud.UserId): string {
