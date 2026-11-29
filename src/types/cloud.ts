@@ -205,7 +205,11 @@ export interface GroupTreeSelfUpdateTransition {
     edges: GroupTreeEdge[];
 }
 
-export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"policy";
+/**
+ * `roles` moves members between the two lists and nothing else (`addedUsers`: now a user, `addedManagers`: now a
+ * manager). `reseat` is a removal that keeps its subjects seated and on the roster (`removed`: who was reseated).
+ */
+export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"policy"|"roles"|"reseat";
 
 /** One node a commit re-keyed, as the committer signed it. */
 export interface GroupTreeCommitPathEntry {
@@ -241,7 +245,7 @@ export interface GroupTreeCommitStatement {
     rosterHash: string;
     /** Hex SHA-256 of the tree after the commit. */
     treeHash: string;
-    /** Hex `CommitStatement.policyHash` of the group's policy after the commit: the four commit rules and the creator. */
+    /** Hex `CommitStatement.rulesHash` of the group's rules after the commit, and the creator. */
     policyHash: string;
     committer: UserId;
     /** The committer's context public key when it signed — what the signature verifies against. */
@@ -252,9 +256,9 @@ export interface GroupTreeCommitStatement {
     addedUsers: UserId[];
     addedManagers: UserId[];
     removed: UserId[];
-    /** The group's whole policy after the commit, present exactly on `create` and `policy`. Not signed itself: bound
-     *  by `policyHash`, which covers the rules that govern commits. */
-    policy?: ContainerPolicy;
+    /** The group's rules after the commit, present exactly on `create` and `policy`. Not signed itself: bound by
+     *  `policyHash`, which covers every one of them. */
+    policy?: GroupRules;
     /** Base64 compact ECDSA (65 bytes) over SHA-256 of the signed bytes. */
     signature: types.core.EccSignature;
 }
@@ -295,10 +299,100 @@ export interface GroupArchiveRung extends GroupArchiveRungSubmission {
 /** Role a group grantee holds in a container. */
 export type ContainerRole = "user"|"manager";
 
+/**
+ * Who may read a group's identity key, roster and statements beside its members. "context" exposes the whole signed
+ * membership history (past members, removals, their dates) through `groupGetTreeCommits`; narrowing it later does
+ * not retract what was already read.
+ */
+export type GroupVisibility = "members"|"context";
+
 /** A group granted access to a container, with the role it holds there. */
 export interface GroupGrant {
     groupId: types.group.GroupId;
     role: ContainerRole;
+}
+
+/** Who a space's key is wrapped for: a group (its members reach it through the group's key) or one user. */
+export type SpaceRecipient = ({groupId: types.group.GroupId}|{userId: UserId; pubKey: UserPubKey})&{role: ContainerRole};
+
+export type SpaceStatementOp = "create"|"add"|"remove"|"rotate";
+
+/** A recipient group as a space statement names it: its role and the group epoch (and key) the space wraps to. */
+export interface SpaceStatementGroup {
+    groupId: types.group.GroupId;
+    role: ContainerRole;
+    groupKeyVersion: number;
+    groupPubKey: GroupPubKey;
+}
+
+/** A recipient user as a space statement names it. */
+export interface SpaceStatementUser {
+    userId: UserId;
+    pubKey: UserPubKey;
+    role: ContainerRole;
+}
+
+/**
+ * One signed entry of a space's history. It names what the change does to the recipients as deltas, and binds
+ * the whole roster after it by `rosterHash`. Every id appears at most once across a statement's group lists and
+ * once across its user lists. See `SpaceStatement` (the service) for the bytes; the hashes and digests are
+ * lowercase hex.
+ */
+export interface SpaceStatement {
+    spaceId: types.space.SpaceId;
+    contextId: types.context.ContextId;
+    /** From 1, without gaps. */
+    seq: number;
+    /** Digest of the statement at `seq - 1`, "" at seq 1. */
+    prevDigest: string;
+    op: SpaceStatementOp;
+    /** The author's clock, ms. */
+    date: number;
+    /** The space's key version after the change. */
+    keyVersion: number;
+    /** The author's commitment to the key at `keyVersion`: 32 bytes the bridge does not interpret. */
+    keyCommit: string;
+    /** Recipients this statement adds: everyone at seq 1, only these on an `add`, none otherwise. */
+    addedGroups: SpaceStatementGroup[];
+    addedUsers: SpaceStatementUser[];
+    /** Recipients this statement removes: only on a `remove`. */
+    removedGroups: types.group.GroupId[];
+    removedUsers: UserId[];
+    /** Recipient groups whose key the space now wraps to a newer epoch, role unchanged: on a `remove` or `rotate`. */
+    refreshedGroups: Omit<SpaceStatementGroup, "role">[];
+    /** SHA-256 of the whole roster after the statement (`SpaceStatement.rosterHash`). */
+    rosterHash: string;
+    signer: UserId;
+    signerPubKey: UserPubKey;
+    /** "" when the author acts as a user the space names, else the recipient group it acts through. */
+    via: types.group.GroupId|"";
+    signature: types.core.Base64;
+    /** By the key of the group `via`, at the epoch the space held it at before this statement; "" without `via`. */
+    viaSignature: types.core.Base64|"";
+}
+
+/**
+ * One version of a space's key wrapped for one recipient. `data` and `signature` are the client's: the bridge
+ * stores them and checks only that every recipient has an entry, and that a group's entry names the epoch the
+ * group is at.
+ */
+export interface SpaceKeyEntry {
+    keyVersion: number;
+    recipient: {groupId: types.group.GroupId; groupKeyVersion: number}|{userId: UserId};
+    data: types.core.Base64;
+    signature: types.core.Base64;
+}
+
+/**
+ * One rung of a space's key ladder: key version `targetKeyVersion` sealed under key version `atKeyVersion`, as
+ * base64 `iv || ciphertext || tag` of AES-256-GCM. A rotation to version v publishes exactly the rungs of
+ * `LadderMath.rungSpansFor(v, 1)`: the unit rung v -> v-1 and the aligned skips. Not signed: a reader checks every
+ * key it derives against the `keyCommit` of the space's signed history, so a forged rung only fails that check.
+ */
+export interface SpaceRung {
+    atKeyVersion: number;
+    targetKeyVersion: number;
+    data: types.core.Base64;
 }
 
 /** Group grantees passed to a container repository on create/update (Phase 2 group-as-member). */
@@ -356,6 +450,38 @@ export interface ContextInnerPolicy {
     listUsers?: PolicyEntry;
     /** Determines who can send custom notifications */
     sendCustomNotification?: PolicyEntry;
+}
+
+/** Who of a group's members a rule lets act. */
+export type GroupRuleWho = "managers"|"members"|"nobody";
+
+/**
+ * A group's own rules, signed into every commit statement (`CommitStatement.rulesHash`), one responsibility
+ * each. All eight are always present: a client fills the default (`managers`) for any it does not set before
+ * signing, and anything partial, unknown or outside these values is refused. An operation needs every rule whose
+ * responsibility it touches, checked against the rules as they stand before it.
+ *
+ * Fixed besides them: any member re-keys its own path (`groupSelfUpdate`) and rotates the group key (rate-limited
+ * per member); only a manager deletes the group; nobody removes themselves; a group that has managers keeps at
+ * least one; the creator holds no privilege.
+ */
+export interface GroupRules {
+    /** Who may add someone to the group (a manager also needs `changeRoles`) */
+    addMembers: GroupRuleWho;
+    /** Who may remove someone from the group (a manager also needs `changeRoles`) */
+    removeMembers: GroupRuleWho;
+    /** Who may replace a member's key (`groupReseat`) */
+    replaceMemberKeys: GroupRuleWho;
+    /** Who may grant or revoke the manager role */
+    changeRoles: GroupRuleWho;
+    /** Who may change these rules */
+    changeRules: GroupRuleWho;
+    /** Who may change who beside the members sees the group (`groupSetVisibility`) */
+    changeVisibility: GroupRuleWho;
+    /** Who may rewrite the public metadata */
+    editPublicMeta: GroupRuleWho;
+    /** Who may rewrite the private metadata */
+    editPrivateMeta: GroupRuleWho;
 }
 
 /** @doctype string */

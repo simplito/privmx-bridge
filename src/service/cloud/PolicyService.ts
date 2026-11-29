@@ -130,18 +130,20 @@ export const DefaultContextPolicy: types.context.ContextPolicy = {
             delete: "itemOwner&user,manager",
         },
     },
+    // Read for groups: get, listMy, listAll, create, creatorHasToBeManager and sendCustomNotification. A group's own
+    // signed rules decide everything else, and the context's update, rotateKeys, updatePolicy and delete only veto
+    // when a context sets them itself, so these defaults of theirs (and canOverwriteContextPolicy) are ignored for
+    // groups. Kept, not removed, so a 3.1.0 context reading `inherit`/`default` sees the table it always did.
     group: {
         get: "user",
         listMy: "all",
         listAll: "none",
         create: "all",
         update: "manager",
-        rotateKeys: "manager",
+        rotateKeys: "user",
         delete: "manager",
         updatePolicy: "manager",
         creatorHasToBeManager: "yes",
-        updaterCanBeRemovedFromManagers: "no",
-        ownerCanBeRemovedFromManagers: "yes",
         canOverwriteContextPolicy: "yes",
         sendCustomNotification: "all",
     },
@@ -166,6 +168,9 @@ export class PolicyService {
             this.validateContainerPolicyForContext("policy.stream", policy.stream);
         }
         if (policy.group) {
+            // Deprecated for groups: `policy.group.updaterCanBeRemovedFromManagers` and `ownerCanBeRemovedFromManagers`
+            // are still accepted (3.1.0 took them, and contexts store them) but nothing reads them any more: a group's
+            // own rules decide who may keep a manager seat (`changeRoles`, and a group with managers keeps one).
             this.validateContainerPolicyForContext("policy.group", policy.group);
         }
     }

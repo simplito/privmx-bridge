@@ -18,6 +18,8 @@ export type AclFunctionNameX =
     | "context/groupGet"
     | "context/groupList"
     | "context/groupGetTreeCommits"
+    | "context/groupGetPublicKey"
+    | "context/groupSetVisibility"
     | "context/groupCreate"
     | "context/groupUpdatePublicMeta"
     | "context/groupUpdatePrivateMeta"
@@ -25,12 +27,26 @@ export type AclFunctionNameX =
     | "context/groupRotateKeys"
     | "context/groupAddMembers"
     | "context/groupRemoveMembers"
+    | "context/groupReseat"
+    | "context/groupSetRoles"
     | "context/groupSelfUpdate"
     | "context/groupCutEra"
+    // No call any more: kept only so a stored 3.1.0 ACL naming it still validates.
     | "context/groupPruneArchive"
     | "context/groupRepairRung"
     | "context/groupDelete"
     | "context/groupSendCustomEvent"
+    | "context/spaceGet"
+    | "context/spaceGetStatements"
+    | "context/spaceGetKeyArchive"
+    | "context/spaceList"
+    | "context/spaceCreate"
+    | "context/spaceDelete"
+    | "context/spaceAddRecipients"
+    | "context/spaceRemoveRecipients"
+    | "context/spaceRotateKey"
+    | "context/spaceUpdatePublicMeta"
+    | "context/spaceUpdatePrivateMeta"
     | "context/READ"
     | "context/WRITE"
     | "context/ALL"
@@ -152,6 +168,11 @@ export class CloudAclChecker {
             "context/groupGet": ["groupId"],
             "context/groupList": [],
             "context/groupGetTreeCommits": ["groupId"],
+            "context/groupGetPublicKey": ["groupId"],
+            "context/spaceGet": ["spaceId"],
+            "context/spaceGetStatements": ["spaceId"],
+            "context/spaceGetKeyArchive": ["spaceId"],
+            "context/spaceList": [],
         } as types.cloud.AclFunctions;
         this.groups.set("context/READ" as types.cloud.AclGroupName, contextRead);
         const contextWrite = {
@@ -163,12 +184,22 @@ export class CloudAclChecker {
             "context/groupRotateKeys": ["groupId"],
             "context/groupAddMembers": ["groupId"],
             "context/groupRemoveMembers": ["groupId"],
+            "context/groupReseat": ["groupId"],
+            "context/groupSetRoles": ["groupId"],
             "context/groupSelfUpdate": ["groupId"],
             "context/groupCutEra": ["groupId"],
             "context/groupPruneArchive": ["groupId"],
             "context/groupRepairRung": ["groupId"],
             "context/groupDelete": ["groupId"],
             "context/groupSendCustomEvent": ["groupId"],
+            "context/groupSetVisibility": ["groupId"],
+            "context/spaceCreate": [],
+            "context/spaceDelete": ["spaceId"],
+            "context/spaceAddRecipients": ["spaceId"],
+            "context/spaceRemoveRecipients": ["spaceId"],
+            "context/spaceRotateKey": ["spaceId"],
+            "context/spaceUpdatePublicMeta": ["spaceId"],
+            "context/spaceUpdatePrivateMeta": ["spaceId"],
         } as types.cloud.AclFunctions;
         this.groups.set("context/WRITE" as types.cloud.AclGroupName, contextWrite);
         const contextAll = {...contextRead, ...contextWrite};

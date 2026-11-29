@@ -11,6 +11,7 @@ limitations under the License.
 
 /* eslint-disable max-classes-per-file */
 import * as types from "../../types";
+import * as mongodb from "mongodb";
 import * as db from "../../db/Model";
 import { AppException } from "../../api/AppException";
 import { RepositoryFactory } from "../../db/RepositoryFactory";
@@ -18,14 +19,15 @@ import { CloudUser, Executor } from "../../CommonTypes";
 import { CloudKeyService } from "./CloudKeyService";
 import { GroupNotificationService } from "./GroupNotificationService";
 import type { StreamNotificationService } from "./StreamNotificationService";
-import { CloudAclChecker } from "./CloudAclChecker";
+import type { SpaceNotificationService } from "./SpaceNotificationService";
+import { AclFunctionNameX, CloudAclChecker } from "./CloudAclChecker";
 import { PolicyService } from "./PolicyService";
 import { BasePolicy } from "./BasePolicy";
 import { CloudAccessValidator } from "./CloudAccessValidator";
 import { DbDuplicateError } from "../../error/DbDuplicateError";
 import { ActiveUsersMap } from "../../cluster/master/ipcServices/ActiveUsers";
 import { BaseContainerService } from "./BaseContainerService";
-import type { GroupAddMembersModel, GroupCutEraModel, GroupGenerateNewKeyModel, GroupPruneArchiveModel, GroupRemoveMembersModel, GroupRepairRungModel, GroupSelfUpdateModel, GroupUpdatePolicyModel, GroupUpdatePrivateMetaModel, GroupUpdatePublicMetaModel, RotatedAlreadyData } from "../../api/main/context/ContextApiTypes";
+import type { GroupAddMembersModel, GroupGenerateNewKeyModel, GroupRemoveMembersModel, GroupSetRolesModel, GroupRepairRungModel, GroupSelfUpdateModel, GroupUpdatePolicyModel, GroupUpdatePrivateMetaModel, GroupUpdatePublicMetaModel, RotatedAlreadyData } from "../../api/main/context/ContextApiTypes";
 import type { GroupRotationRateLimiter } from "../../cluster/master/ipcServices/GroupRotationRateLimiter";
 import { TreeValidator } from "./keytree/TreeValidator";
 import { CommitOp, SubmittedCommit, TreeCommit, TreeTransitionValidator } from "./keytree/TreeTransitionValidator";
@@ -36,6 +38,14 @@ import { DateUtils } from "../../utils/DateUtils";
 import { TreeMath } from "./keytree/TreeMath";
 import { Config } from "../../cluster/common/ConfigUtils";
 import { Utils } from "../../utils/Utils";
+import { Reservations } from "./Reservations";
+
+/** A group as an application's backend is served it: the document, its members' keys and its public metadata. */
+export interface ManagementGroupView {
+    group: db.group.Group;
+    pubKeys: Map<types.cloud.UserId, types.cloud.UserPubKey>;
+    publicMeta: types.group.GroupData;
+}
 
 export class GroupService extends BaseContainerService {
     
@@ -53,6 +63,7 @@ export class GroupService extends BaseContainerService {
         private groupRotationRateLimiter: GroupRotationRateLimiter,
         private config: Config,
         private streamNotificationService: StreamNotificationService,
+        private spaceNotificationService: SpaceNotificationService,
     ) {
         super(repositoryFactory, activeUsersMap, host);
         this.policy = new GroupPolicy(this.policyService);
@@ -67,13 +78,79 @@ export class GroupService extends BaseContainerService {
         return group;
     }
     
-    private async checkCanRead(executor: Executor, group: db.group.Group, acl: "context/groupGet"|"context/groupGetTreeCommits" = "context/groupGet") {
+    /** @param orVisibleToContext also lets in every user of the context when the group is visible to it, as `getGroupPublicKey` does. */
+    private async checkCanRead(executor: Executor, group: db.group.Group, acl: "context/groupGet"|"context/groupGetTreeCommits" = "context/groupGet", orVisibleToContext = false) {
         await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, group.contextId, (user, context) => {
             this.cloudAclChecker.verifyAccess(user.acl, acl, ["groupId=" + group.id]);
-            if (!this.policy.canReadContainer(user, context, group)) {
+            if (!(orVisibleToContext && group.visibleTo === "context") && !this.policy.canReadContainer(user, context, group)) {
                 throw new AppException("ACCESS_DENIED");
             }
         });
+    }
+    
+    /**
+     * A group's current identity key with what vouches for it: the latest statement and the roster it describes.
+     * For whoever may read the group, and for every user of its context when the group is visible to the context.
+     * A group the caller may not see is reported as not existing: its id tells nothing.
+     */
+    async getGroupPublicKey(executor: Executor, groupId: types.group.GroupId) {
+        const groupRepository = this.repositoryFactory.createGroupRepository();
+        // Run on every document that may be served, not only the first one read: between two reads the caller may
+        // have been removed, or the group hidden again.
+        const assertMayRead = async (group: db.group.Group) => {
+            await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, group.contextId, (user, context) => {
+                this.cloudAclChecker.verifyAccess(user.acl, "context/groupGetPublicKey", ["groupId=" + group.id]);
+                if (group.visibleTo !== "context" && !this.policy.canReadContainer(user, context, group)) {
+                    throw new AppException("GROUP_DOES_NOT_EXIST");
+                }
+            });
+        };
+        let current = await groupRepository.get(groupId);
+        // The document and its latest statement are two reads; a commit between them is read again, as
+        // `getFullState` does for the tree.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (!current) {
+                throw new AppException("GROUP_DOES_NOT_EXIST");
+            }
+            await assertMayRead(current);
+            if (current.treeCommitSeq === undefined) {
+                // No statement, nothing vouches for the key: a client could only take the bridge's word for it.
+                throw new AppException("GROUP_DOES_NOT_EXIST");
+            }
+            const [treeCommit] = await groupRepository.state.getTreeCommitsAt(current.id, [current.treeCommitSeq]);
+            const again = await groupRepository.get(groupId);
+            if (treeCommit && again && again.treeCommitSeq === current.treeCommitSeq) {
+                // `again`, not `current`: the newest document, checked like the first, with the statement it names.
+                await assertMayRead(again);
+                return {group: again, treeCommit};
+            }
+            current = again;
+        }
+        throw new AppException("INTERNAL_ERROR", "the group kept changing while it was read");
+    }
+    
+    /**
+     * Who beside the members may read the group's identity key, roster and statements. Widening it shows the
+     * roster to the whole context, so it takes the group's `changeVisibility` rule.
+     */
+    async setVisibility(cloudUser: CloudUser, groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility) {
+        const groupRepository = this.repositoryFactory.createGroupRepository();
+        const group = await groupRepository.get(groupId);
+        if (!group) {
+            throw new AppException("GROUP_DOES_NOT_EXIST");
+        }
+        const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, group.contextId);
+        this.cloudAclChecker.verifyAccess(user.acl, "context/groupSetVisibility", ["groupId=" + group.id]);
+        this.policy.require(user, context, group, "changeVisibility");
+        if ((group.visibleTo ?? "members") !== visibleTo) {
+            // Compare-and-swap on the statement chain the check above was made against.
+            if (!await groupRepository.setVisibility(group.id, visibleTo, group.treeCommitSeq ?? 0)) {
+                throw await GroupService.rotatedAlready(groupRepository, group);
+            }
+            group.visibleTo = visibleTo;
+            this.groupNotificationService.sendUpdatedGroup(group, [], "visibilityChanged");
+        }
+        return group;
     }
     
     /** The group plus its out-of-document state, read consistently with each other (`getFullState`). Separate
@@ -96,7 +173,10 @@ export class GroupService extends BaseContainerService {
     
     /**
      * A page of the group's commit statements, `fromSeq < seq <= toSeq` (default: the latest). Readable by whoever
-     * may read the group: every statement is signed, and clients check each one themselves.
+     * may read the group's public info (`getGroupPublicKey`): a non-member that pinned a group visible to the
+     * context replays the chain to catch its pin up. Every statement is signed public data (keys, hashes, user ids,
+     * the policy), clients check each one themselves, and no wrap or key comes along: only `statement` and, at
+     * seq 1, the genesis roster that `getGroupPublicKey` serves anyway.
      */
     async getTreeCommits(executor: Executor, groupId: types.group.GroupId, fromSeq: number, toSeq?: number) {
         const groupRepository = this.repositoryFactory.createGroupRepository();
@@ -104,7 +184,7 @@ export class GroupService extends BaseContainerService {
         if (!group) {
             throw new AppException("GROUP_DOES_NOT_EXIST");
         }
-        await this.checkCanRead(executor, group, "context/groupGetTreeCommits");
+        await this.checkCanRead(executor, group, "context/groupGetTreeCommits", true);
         const latest = group.treeCommitSeq ?? 0;
         const upTo = Math.min(toSeq ?? latest, latest);
         const docs = upTo > fromSeq ? await groupRepository.state.getTreeCommitRange(groupId, fromSeq, upTo) : [];
@@ -134,20 +214,56 @@ export class GroupService extends BaseContainerService {
         return {user, groups};
     }
     
+    /**
+     * A page of a context's groups with their rosters, optionally only those `ofUser` belongs to. For the
+     * application's backend alone: a user of the context is refused whatever its role, because this is the
+     * membership graph of the context and `getGroupsByContext` is what narrows it for a user.
+     */
+    async getGroupsForManagement(executor: Executor, contextId: types.context.ContextId, listParams: types.core.ListModel, ofUser?: types.cloud.UserId) {
+        const context = await this.repositoryFactory.createContextRepository().get(contextId);
+        if (!context) {
+            throw new AppException("CONTEXT_DOES_NOT_EXIST");
+        }
+        await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, context, () => {
+            throw new AppException("ACCESS_DENIED");
+        });
+        return this.repositoryFactory.createGroupRepository().getWholePage(contextId, listParams, "createDate", ofUser);
+    }
+    
+    /** What the bridge holds of the given groups in the clear. All of one context. */
+    async getManagementViews(groups: db.group.Group[]): Promise<ManagementGroupView[]> {
+        if (groups.length === 0) {
+            return [];
+        }
+        const members = Utils.unique(groups.flatMap(g => [...g.users, ...g.managers]));
+        const contextUsers = await this.repositoryFactory.createContextUserRepository().getUsers(groups[0].contextId, members);
+        const pubKeys = new Map(contextUsers.map(u => [u.userId, u.userPubKey]));
+        const metas = await this.repositoryFactory.createGroupRepository().state.getPublicMetaHeads(groups.map(g => g.id));
+        return groups.map(group => ({group, pubKeys, publicMeta: metas.find(m => m.groupId === group.id)?.data}));
+    }
+    
     async createGroup(cloudUser: CloudUser, resourceId: types.core.ClientResourceId, contextId: types.context.ContextId, type: types.group.GroupType|undefined,
         groupPubKey: types.cloud.GroupPubKey, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.group.GroupData,
         publicMeta: types.group.GroupData, privateMeta: types.group.GroupData, keyId: types.core.KeyId,
-        policy: types.cloud.ContainerPolicy, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
-        groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">) {
+        policy: types.cloud.GroupRules, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
+        groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">, visibleTo?: types.cloud.GroupVisibility) {
         const allUsers = Utils.uniqueFromArrays(users, managers);
-        this.policyService.validateContainerPolicyForContainer("policy", policy);
         this.assertWithinLimit(allUsers.length);
         this.assertWithinLimit(tree.numLeaves, true);
         const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, contextId);
         this.cloudAclChecker.verifyAccess(user.acl, "context/groupCreate", []);
-        this.policy.makeCreateContainerCheck(user, context, managers, policy);
+        // `{}`: the rules are the group's own and signed, so the context's `canOverwriteContextPolicy` has no say.
+        this.policy.makeCreateContainerCheck(user, context, managers, {});
         if (allUsers.length === 0) {
             throw new AppException("INVALID_PARAMS", "there has to be at least one user or manager");
+        }
+        if (visibleTo === "context") {
+            // What `setVisibility` would ask afterwards: its ACL entry (scoped to the id the group will have), and the
+            // `changeVisibility` rule judged against the rules and roster being created, with the context's
+            // `updatePolicy` veto.
+            this.cloudAclChecker.verifyAccess(user.acl, "context/groupSetVisibility", ["groupId=" + CommitStatement.groupId(contextId, resourceId)]);
+            const draft = {creator: user.userId, users, managers, policy} as db.group.Group;
+            this.policy.require(user, context, draft, "changeVisibility");
         }
         await this.cloudKeyService.checkUsersExistance(contextId, allUsers);
         const newGroupKey = GroupService.buildSelfAddressedKey(undefined, groupKeys, keyId, 1);
@@ -166,7 +282,7 @@ export class GroupService extends BaseContainerService {
             managers: managers,
             tree: TreeHash.afterCommit([], commit, 1),
             path: commit.refreshed,
-            // The policy the group stores is the one the statement carries and signs, with the caller as creator.
+            // The rules the group stores are the ones the statement carries and signs, with the caller as creator.
             policy: policy,
             creator: user.userId,
             // No deltas: `rosterHash` binds the genesis roster, served beside the chain to a client replaying it
@@ -178,10 +294,9 @@ export class GroupService extends BaseContainerService {
         try {
             // One transaction: the genesis history entry and the initial tree must not survive a failure that
             // leaves the group itself uncreated, or the other way round.
-            const group = await this.repositoryFactory.withTransaction(session =>
-                this.repositoryFactory.createGroupRepository(session)
-                    .createGroup(contextId, resourceId, type, groupPubKey, user.userId, managers, users, data, publicMeta, privateMeta, keyId, policy, tree, statement, newGroupKey),
-            );
+            const group = await this.repositoryFactory.withTransaction(session => this.repositoryFactory.createGroupRepository(session).createGroup(
+                contextId, resourceId, type, groupPubKey, user.userId, managers, users, data, publicMeta, privateMeta, keyId, policy, tree, statement, newGroupKey, visibleTo,
+            ));
             this.groupNotificationService.sendCreatedGroup(group);
             return group;
         }
@@ -212,12 +327,7 @@ export class GroupService extends BaseContainerService {
             }
             const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
             this.cloudAclChecker.verifyAccess(user.acl, "context/groupUpdatePublicMeta", ["groupId=" + model.id]);
-            // `canUpdateContainer` rather than `makeUpdateContainerCheck`: nothing here changes the managers
-            // list, so that helper's two manager checks reduce to `P && !P` and cannot fire, and its policy
-            // branch is unreachable because this call has no policy parameter.
-            if (!this.policy.canUpdateContainer(user, context, oldGroup)) {
-                throw new AppException("ACCESS_DENIED", "policy is not met");
-            }
+            this.policy.require(user, context, oldGroup, "editPublicMeta");
             // Its own counter and only its own — a concurrent private-metadata write must not make this lose.
             // Unconditional, unlike the other containers: the entry commits the version it lands at, so letting
             // a stale write through would publish a tag no client can verify.
@@ -270,9 +380,7 @@ export class GroupService extends BaseContainerService {
             }
             const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
             this.cloudAclChecker.verifyAccess(user.acl, "context/groupUpdatePrivateMeta", ["groupId=" + model.id]);
-            if (!this.policy.canUpdateContainer(user, context, oldGroup)) {
-                throw new AppException("ACCESS_DENIED", "policy is not met");
-            }
+            this.policy.require(user, context, oldGroup, "editPrivateMeta");
             if (oldGroup.privateMetaVersion !== model.version) {
                 throw new AppException("GROUP_VERSION_MISMATCH", "privateMetaVersion does not match");
             }
@@ -302,34 +410,27 @@ export class GroupService extends BaseContainerService {
         return rGroup;
     }
     
-    /** Sets the group's policy as a signed `policy` commit: CAS'd on the statement chain and rate-limited like every
-     *  other commit, in one transaction. It moves neither metadata counter and appends no metadata entry. */
+    /** Sets the group's rules as a signed `policy` commit, under the `changeRules` rule: CAS'd on the statement chain and
+     *  rate-limited like every other commit, in one transaction. It moves neither metadata counter and appends no
+     *  metadata entry. */
     async updatePolicy(cloudUser: CloudUser, model: GroupUpdatePolicyModel) {
-        // Required by the API validator (`groupTreeCommitStatementWithPolicy`).
+        // Required, complete and closed by the API validator (`groupTreeCommitStatementWithPolicy`).
         const policy = model.commit.policy!;
-        this.policyService.validateContainerPolicyForContainer("policy", policy);
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
-            const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupUpdatePolicy", ["groupId=" + model.id]);
-            // The `updatePolicy` rule the group's statements sign, narrowed by the context's veto, and NOT `update`.
-            if (!this.policy.canOverwriteContextPolicy(context) || !this.policy.canUpdateContainerPolicy(user, context, oldGroup)) {
-                throw new AppException("ACCESS_DENIED", "cannot update policy");
-            }
+            const {groupRepository, oldGroup, previous, user, context} = await this.loadForCommit(session, cloudUser, model, "context/groupUpdatePolicy");
+            this.policy.require(user, context, oldGroup, "changeRules");
             await budget.reserve(GroupService.rateLimitKey("policy", model.id, user.userId));
             // A policy commit moves no node, no epoch and no roster: its statement vouches for the tree as it stands.
             await this.chargingRefusals(budget, "policy", model.id, user.userId, async () => {
-                const nodes = await groupRepository.state.getNodes(oldGroup.id);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "policy", TreeHash.of({...oldGroup, nodes}), [], previous),
+                    ...this.unchangedStatement(oldGroup, "policy", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
                     policy: policy,
                 });
             });
             const result = await groupRepository.updatePolicyWithStatement(oldGroup, user.userId, policy, model.commit);
             if (!result) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
             }
             return result;
         }));
@@ -337,33 +438,87 @@ export class GroupService extends BaseContainerService {
         return group;
     }
     
+    /**
+     * Moves members between the two lists as a signed `roles` commit: no node, no key and no epoch moves, the roster
+     * version does. A member named a manager ends on `managers` only, one named a user on `users` only; the statement
+     * lists the first as `addedManagers` and the second as `addedUsers`, which is all a reader needs to replay it.
+     *
+     * Gated by the `changeRoles` rule.
+     */
+    async setRoles(cloudUser: CloudUser, model: GroupSetRolesModel) {
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
+        const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
+            const {groupRepository, oldGroup, previous, user, context} = await this.loadForCommit(session, cloudUser, model, "context/groupSetRoles");
+            // No new epoch, so no new content key either (as for an addition).
+            if (model.keyId !== oldGroup.keyId) {
+                throw new AppException("GROUP_META_KEY_MISMATCH");
+            }
+            const toManagers: types.cloud.UserId[] = [];
+            const toUsers: types.cloud.UserId[] = [];
+            for (const change of model.changes) {
+                if (!oldGroup.users.includes(change.userId) && !oldGroup.managers.includes(change.userId)) {
+                    throw new AppException("INVALID_PARAMS", `user '${change.userId}' is not a member`);
+                }
+                if (toManagers.includes(change.userId) || toUsers.includes(change.userId)) {
+                    throw new AppException("INVALID_PARAMS", `user '${change.userId}' is listed twice`);
+                }
+                (change.role === "manager" ? toManagers : toUsers).push(change.userId);
+            }
+            const users = [...oldGroup.users.filter(u => !toManagers.includes(u)), ...toUsers.filter(u => !oldGroup.users.includes(u))];
+            const managers = [...oldGroup.managers.filter(u => !toUsers.includes(u)), ...toManagers.filter(u => !oldGroup.managers.includes(u))];
+            if (users.length === oldGroup.users.length && managers.length === oldGroup.managers.length
+                && users.every(u => oldGroup.users.includes(u)) && managers.every(u => oldGroup.managers.includes(u))) {
+                // A statement that changes nothing would still move the roster version and stale every reader.
+                throw new AppException("INVALID_PARAMS", "every member named already has that role");
+            }
+            this.policy.require(user, context, oldGroup, "changeRoles");
+            GroupService.assertKeepsAManager(oldGroup.managers, managers);
+            await budget.reserve(GroupService.rateLimitKey("policy", model.id, user.userId));
+            await this.chargingRefusals(budget, "policy", model.id, user.userId, async () => {
+                this.assertStatementIsValid(model.commit, user, {
+                    ...this.unchangedStatement(oldGroup, "roles", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
+                    rosterVersion: oldGroup.rosterVersion + 1,
+                    users: users,
+                    managers: managers,
+                    addedUsers: toUsers,
+                    addedManagers: toManagers,
+                });
+            });
+            const result = await groupRepository.setRolesWithStatement({
+                oldGroup, modifier: user.userId, users, managers, keyId: model.keyId, data: model.data, statement: model.commit,
+            });
+            if (!result) {
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
+            }
+            return result;
+        }));
+        this.groupNotificationService.sendUpdatedGroup(group, [], "rolesChanged");
+        return group;
+    }
+    
     /** Rotates the grant keypair without removing anybody: the epoch advances, the new grant key is wrapped to
      *  the unchanged root, or to the sole member of a one-leaf tree, the rungs keep the old epochs reachable.
      *  One edge, whatever the group's size. */
     async generateNewGroupKey(cloudUser: CloudUser, model: GroupGenerateNewKeyModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const {rotated, solution} = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
-            const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupRotateKeys", ["groupId=" + model.id]);
-            // Gated by the `rotateKeys` policy, same as every other container's rotate endpoint. It defaults to
-            // "manager" for groups (the siblings default to "user") because rotating a group's grant key stales
-            // every container granted to it, not just this one document.
+            const {groupRepository, oldGroup, previous, user, context} = await this.loadForCommit(session, cloudUser, model, "context/groupRotateKeys");
+            // Any member: there is no rule for it, only the context's `rotateKeys` veto. Rotating stales every
+            // container granted to the group, so besides the hourly budget each member has a short burst one.
             if (!this.policy.canRotateContainerKeys(user, context, oldGroup)) {
                 throw new AppException("ACCESS_DENIED");
             }
-            await budget.reserve(GroupService.rateLimitKey("rotate", model.id, user.userId));
             const newKeyVersion = oldGroup.keyVersion + 1;
+            await budget.reserve(GroupService.rateLimitKey("rotateBurst", model.id, user.userId), this.config.maxGroupRotationsPerMinute, DateUtils.minutes(1));
+            await budget.reserve(GroupService.rateLimitKey("rotate", model.id, user.userId));
             await this.assertRotationGrantEdgeIsValid(groupRepository, oldGroup, model.grantEdge, newKeyVersion);
             await this.assertGroupPubKeyIsNew(groupRepository, oldGroup, model.groupPubKey);
             this.assertRungsAreValid(model.rungs, newKeyVersion, oldGroup);
             const groupKey = GroupService.buildSelfAddressedKey(oldGroup.id, model.groupKeys, model.keyId, newKeyVersion);
             // A rotation moves no node, so the statement vouches for the tree exactly as it stands.
             await this.chargingRefusals(budget, "rotate", model.id, user.userId, async () => {
-                const nodes = await groupRepository.state.getNodes(oldGroup.id);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "rotate", TreeHash.of({...oldGroup, nodes}), [], previous),
+                    ...this.unchangedStatement(oldGroup, "rotate", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
                     keyVersion: newKeyVersion,
                     groupPubKey: model.groupPubKey,
                     rosterVersion: oldGroup.rosterVersion + 1,
@@ -381,8 +536,7 @@ export class GroupService extends BaseContainerService {
                 groupKey,
             });
             if (!result) {
-                const winner = await groupRepository.get(model.id);
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData(winner!));
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
             }
             return {rotated: result, solution: context.solution};
         }));
@@ -390,6 +544,7 @@ export class GroupService extends BaseContainerService {
         // A rotation stales every room granted to the group as a removal does, and a live publication never writes
         // again: the event makes its publisher re-key.
         this.streamNotificationService.sendStreamRoomsUpdatedForGroup(rotated.id, solution);
+        this.spaceNotificationService.sendKeyStaleOfGroup(rotated.id);
         return rotated;
     }
     
@@ -405,12 +560,9 @@ export class GroupService extends BaseContainerService {
      * A batch is one delta, not `k` additions applied in turn, and lands under a single CAS or not at all.
      */
     async addMembers(cloudUser: CloudUser, model: GroupAddMembersModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const group = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
-            const {user, context: usedContext} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupAddMembers", ["groupId=" + model.id]);
+            const {groupRepository, oldGroup, previous, user, context: usedContext} = await this.loadForCommit(session, cloudUser, model, "context/groupAddMembers");
             // An addition does not rotate the epoch, so it must not rotate the content key either — the roster
             // head has to stay at the current epoch for a metadata write to resolve the right key off it.
             if (model.keyId !== oldGroup.keyId) {
@@ -420,7 +572,8 @@ export class GroupService extends BaseContainerService {
             const newUsers = model.members.filter(member => member.role === "user").map(member => member.userId);
             const newManagers = model.members.filter(member => member.role === "manager").map(member => member.userId);
             const managers = [...oldGroup.managers, ...newManagers];
-            this.policy.makeUpdateContainerCheck(user, usedContext, oldGroup, managers, undefined);
+            // Seating a manager also hands out a role.
+            this.policy.require(user, usedContext, oldGroup, "addMembers", ...(newManagers.length > 0 ? ["changeRoles" as const] : []));
             const listed = new Set<types.cloud.UserId>();
             for (const userId of addedUserIds) {
                 if (oldGroup.users.includes(userId) || oldGroup.managers.includes(userId)) {
@@ -462,7 +615,7 @@ export class GroupService extends BaseContainerService {
                 data: model.data,
             });
             if (!result) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
             }
             return result;
         }));
@@ -479,14 +632,25 @@ export class GroupService extends BaseContainerService {
      * history; rungs pointing the wrong way would hand the departing member a later key.
      */
     async removeMembers(cloudUser: CloudUser, model: GroupRemoveMembersModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        return this.removeOrReseat(cloudUser, model, false);
+    }
+    
+    /**
+     * A removal that keeps its subjects: everything they may know is blanked, the caller's path is re-keyed, the
+     * epoch advances, and the roster and the seating stay as they were. What the caller's new wraps resolve to are
+     * the subjects' long-term keys as they are now, so a member whose key was replaced, and who cannot renew its own
+     * leaf with the old one, gets back in; whoever holds the old key is left with the epochs it already had.
+     */
+    async reseatMembers(cloudUser: CloudUser, model: GroupRemoveMembersModel) {
+        return this.removeOrReseat(cloudUser, model, true);
+    }
+    
+    private async removeOrReseat(cloudUser: CloudUser, model: GroupRemoveMembersModel, reseat: boolean) {
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         const {group, context} = await budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, model.expectedRosterVersion, model.commit);
-            const {user, context: usedContext} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupRemoveMembers", ["groupId=" + model.id]);
+            const {groupRepository, oldGroup, previous, user, context: usedContext} = await this.loadForCommit(session, cloudUser, model, reseat ? "context/groupReseat" : "context/groupRemoveMembers");
             if (model.abandonHistory) {
-                // It cuts the era as `groupCutEra` would, so it needs that permission too.
+                // It cuts the era, so it needs that ACL entry too, as in 3.1.0.
                 this.cloudAclChecker.verifyAccess(user.acl, "context/groupCutEra", ["groupId=" + model.id]);
             }
             if (model.userIds.includes(user.userId)) {
@@ -494,19 +658,29 @@ export class GroupService extends BaseContainerService {
                 // choosing it. Leaving is somebody else's removal of you.
                 throw new AppException("INVALID_PARAMS", "cannot remove yourself");
             }
-            const leaving = new Set(model.userIds);
+            // A reseat names its subjects the same way, and none of them leaves the roster.
+            const leaving = new Set(reseat ? [] : model.userIds);
             const managers = oldGroup.managers.filter(u => !leaving.has(u));
-            this.policy.makeUpdateContainerCheck(user, usedContext, oldGroup, managers, undefined);
+            // A removal takes a manager's role away too; a reseat replaces keys and nothing else.
+            this.policy.require(user, usedContext, oldGroup,
+                ...(reseat ? ["replaceMemberKeys" as const] : ["removeMembers" as const]),
+                ...(!reseat && model.userIds.some(u => oldGroup.managers.includes(u)) ? ["changeRoles" as const] : []));
+            if (model.abandonHistory) {
+                // Abandoning history deletes it for everybody, so a removal alone does not entitle it: it takes
+                // `changeRules`, whose holder could grant itself anything the rules gate anyway; a key-less remover
+                // without it leaves the removal to a member who still holds the key. Both metadata planes end up
+                // below the new floor, so the remover also has to be one who may rewrite each.
+                this.policy.require(user, usedContext, oldGroup, "changeRules", "editPublicMeta", "editPrivateMeta");
+            }
+            GroupService.assertKeepsAManager(oldGroup.managers, managers);
+            if (model.abandonHistory) {
+                // The era closes at the new epoch, so every space holding the group's key is stranded below it.
+                await this.assertSpacesSurviveFloor(session, model.id, oldGroup.keyVersion + 1);
+            }
             for (const userId of model.userIds) {
                 if (!oldGroup.users.includes(userId) && !oldGroup.managers.includes(userId)) {
                     throw new AppException("INVALID_PARAMS", `user '${userId}' is not a member`);
                 }
-            }
-            // Counted over the distinct roster rather than `users.length + managers.length`: somebody on both
-            // lists would otherwise be counted twice, and a batch can empty the group in one call.
-            const remaining = Utils.uniqueFromArrays(oldGroup.users, oldGroup.managers).filter(u => !leaving.has(u));
-            if (remaining.length < 1) {
-                throw new AppException("INVALID_PARAMS", "cannot remove the last member of a group");
             }
             // A removal advances the epoch, so it is rate-limited — but in its own budget, never the rotations':
             // a member who can rotate must not be able to spend the allowance that would remove them. One batch
@@ -526,10 +700,10 @@ export class GroupService extends BaseContainerService {
             const groupKey = GroupService.buildSelfAddressedKey(oldGroup.id, model.groupKeys, model.keyId, newKeyVersion);
             const commit = await this.chargingRefusals(budget, "remove", model.id, user.userId, async () => {
                 const {commit: accepted, nodes} = await this.assertCommitIsAcceptable(groupRepository, oldGroup, {
-                    kind: "remove", committer: user.userId, removedUsers: model.userIds, blankedPositions: model.transition.blankedPositions,
+                    kind: reseat ? "reseat" : "remove", committer: user.userId, removedUsers: model.userIds, blankedPositions: model.transition.blankedPositions,
                 }, model.transition);
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "remove", TreeHash.afterCommit(nodes, accepted, (oldGroup.treeCommitSeq ?? 0) + 1), accepted.refreshed, previous),
+                    ...this.unchangedStatement(oldGroup, reseat ? "reseat" : "remove", TreeHash.afterCommit(nodes, accepted, (oldGroup.treeCommitSeq ?? 0) + 1), accepted.refreshed, previous),
                     keyVersion: newKeyVersion,
                     groupPubKey: model.groupPubKey,
                     rosterVersion: oldGroup.rosterVersion + 1,
@@ -543,7 +717,7 @@ export class GroupService extends BaseContainerService {
                 groupKey,
                 oldGroup,
                 modifier: user.userId,
-                removedUsers: model.userIds,
+                removedUsers: [...leaving],
                 newGroupPubKey: model.groupPubKey,
                 keyId: model.keyId,
                 data: model.data,
@@ -553,17 +727,18 @@ export class GroupService extends BaseContainerService {
                 ...(model.abandonHistory ? {abandonHistory: true} : {}),
             });
             if (!result) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
             }
             return {group: result, context: usedContext};
         }));
         // The removed members are notified too: their clients need to learn they can stop trying to climb.
-        const additionalUsersToNotify = await this.getUsersWithStatus(model.userIds, context.id, context.solution);
-        this.groupNotificationService.sendUpdatedGroup(group, additionalUsersToNotify, "memberRemoved");
+        const additionalUsersToNotify = reseat ? [] : await this.getUsersWithStatus(model.userIds, context.id, context.solution);
+        this.groupNotificationService.sendUpdatedGroup(group, additionalUsersToNotify, reseat ? "membersReseated" : "memberRemoved");
         if (model.abandonHistory) {
             this.groupNotificationService.sendUpdatedGroup(group, [], "eraCut");
         }
         this.streamNotificationService.sendStreamRoomsUpdatedForGroup(group.id, context.solution);
+        this.spaceNotificationService.sendKeyStaleOfGroup(group.id);
         return group;
     }
     
@@ -577,12 +752,9 @@ export class GroupService extends BaseContainerService {
      * policy, because refusing it only leaves the group's paths blank for longer.
      */
     async selfUpdate(cloudUser: CloudUser, model: GroupSelfUpdateModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         return budget.unlessCommitted(() => this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup, previous} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion, undefined, model.commit);
-            const {user} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupSelfUpdate", ["groupId=" + model.id]);
+            const {groupRepository, oldGroup, previous, user} = await this.loadForCommit(session, cloudUser, model, "context/groupSelfUpdate");
             if (!oldGroup.leafAssignment.includes(user.userId)) {
                 throw new AppException("ACCESS_DENIED");
             }
@@ -597,68 +769,10 @@ export class GroupService extends BaseContainerService {
                 return accepted;
             });
             if (!await groupRepository.selfUpdateWithTransition(oldGroup, commit, model.commit)) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
+                throw await GroupService.rotatedAlready(groupRepository, oldGroup);
             }
             return oldGroup;
         }));
-    }
-    
-    /** Closes the current era: everything below the new floor becomes unreachable by descending. */
-    async cutEra(cloudUser: CloudUser, model: GroupCutEraModel) {
-        const group = await this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion);
-            const {user, context: usedContext} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupCutEra", ["groupId=" + model.id]);
-            this.policy.makeUpdateContainerCheck(user, usedContext, oldGroup, oldGroup.managers, undefined);
-            const keyVersion = oldGroup.keyVersion;
-            const currentFloor = oldGroup.eraFloor;
-            if (!Number.isInteger(model.newFloor) || model.newFloor < 1) {
-                throw new AppException("INVALID_PARAMS", "newFloor must be a positive integer");
-            }
-            if (model.newFloor <= currentFloor) {
-                // Lowering a floor would resurrect epochs a previous cut deliberately abandoned.
-                throw new AppException("INVALID_PARAMS", `newFloor must be above the current floor ${currentFloor}`);
-            }
-            if (model.newFloor > keyVersion) {
-                throw new AppException("INVALID_PARAMS", `newFloor cannot exceed the current epoch ${keyVersion}`);
-            }
-            await this.assertMetaSurvivesFloor(groupRepository, model.id, model.newFloor);
-            const result = await groupRepository.cutEra(oldGroup, model.newFloor);
-            if (!result) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
-            }
-            return result;
-        });
-        this.groupNotificationService.sendUpdatedGroup(group, [], "eraCut");
-        return group;
-    }
-    
-    /** Deletes rungs below a watermark. Recorded separately from a cut era so a client that cannot descend
-     *  learns why — pruned, not tampered with. */
-    async pruneArchive(cloudUser: CloudUser, model: GroupPruneArchiveModel) {
-        const group = await this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const {group: oldGroup} = await this.getGroupForTreeOperation(groupRepository, cloudUser, model.id, model.expectedKeyVersion);
-            const {user, context: usedContext} = await this.cloudAccessValidator.getUserFromContext(cloudUser, oldGroup.contextId);
-            this.cloudAclChecker.verifyAccess(user.acl, "context/groupPruneArchive", ["groupId=" + model.id]);
-            this.policy.makeUpdateContainerCheck(user, usedContext, oldGroup, oldGroup.managers, undefined);
-            const keyVersion = oldGroup.keyVersion;
-            if (!Number.isInteger(model.belowEpoch) || model.belowEpoch < 1) {
-                throw new AppException("INVALID_PARAMS", "belowEpoch must be a positive integer");
-            }
-            if (model.belowEpoch > keyVersion) {
-                throw new AppException("INVALID_PARAMS", `belowEpoch cannot exceed the current epoch ${keyVersion}`);
-            }
-            await this.assertMetaSurvivesFloor(groupRepository, model.id, model.belowEpoch);
-            const result = await groupRepository.pruneArchive(oldGroup, model.belowEpoch);
-            if (!result) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
-            }
-            return result;
-        });
-        this.groupNotificationService.sendUpdatedGroup(group, [], "archivePruned");
-        return group;
     }
     
     /**
@@ -677,7 +791,7 @@ export class GroupService extends BaseContainerService {
      * concurrently, or a fifth rung could slip into a span.
      */
     async repairRung(cloudUser: CloudUser, model: GroupRepairRungModel) {
-        const budget = new Reservations(this.groupRotationRateLimiter);
+        const budget = new Reservations(this.groupRotationRateLimiter, "GROUP_ROTATION_RATE_LIMIT");
         return this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const group = await groupRepository.get(model.id);
@@ -694,7 +808,7 @@ export class GroupService extends BaseContainerService {
             await budget.reserve(GroupService.rateLimitKey("repair", model.id, user.userId));
             const {rung} = model;
             const span = {at: rung.atKeyVersion, target: rung.targetKeyVersion};
-            const result = LadderMath.validateRepairSpan(span, group.keyVersion, group.eraFloor, group.archivePrunedBelow);
+            const result = LadderMath.validateRepairSpan(span, group.keyVersion, group.eraFloor);
             if (!result.ok) {
                 throw new AppException("GROUP_ARCHIVE_INVALID", {...result.problem, at: span.at, target: span.target});
             }
@@ -707,7 +821,7 @@ export class GroupService extends BaseContainerService {
                 throw new AppException("GROUP_ARCHIVE_INVALID", {kind: "SPAN_FULL", at: span.at, target: span.target, max: LadderMath.MAX_RUNGS_PER_SPAN});
             }
             if (!await groupRepository.touchLadder(group)) {
-                throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(model.id))!));
+                throw await GroupService.rotatedAlready(groupRepository, group);
             }
             await groupRepository.state.insertRung(model.id, user.userId, rung);
             return group;
@@ -730,7 +844,7 @@ export class GroupService extends BaseContainerService {
         // current one. Rungs pointing below the floor are never served, even if one were stored.
         const groupRepository = this.repositoryFactory.createGroupRepository();
         const lastPast = group.keyVersion - 1;
-        const floor = Math.max(group.eraFloor, group.archivePrunedBelow ?? 0);
+        const floor = group.eraFloor;
         if (spans !== undefined) {
             // A client walking one descent path: the rungs of those spans and the rows of the epochs they join.
             const epochs = [...new Set(spans.flatMap(span => [span.at, span.target]))].filter(epoch => epoch <= lastPast);
@@ -760,75 +874,47 @@ export class GroupService extends BaseContainerService {
     }
     
     /**
-     * Refuses to strand either metadata plane below a floor.
-     *
-     * Each plane's entry stays at the epoch it was written under — that is what stops a membership change from
-     * rewriting it — so cutting or pruning below that epoch would take away the only route to its key and make
-     * that plane unreadable for everyone, permanently. Before the planes were split this could not happen: every
-     * removal republished the metadata at the new epoch.
-     *
-     * One lookup by derived id per plane. The two planes move independently, so they may sit at different
-     * epochs and only one may be stranded. The message therefore names the stranded planes and the endpoint
-     * that lifts each one rather than leaving the caller to guess: it is a per-plane fix, and rewriting the
-     * wrong plane costs the client a signed envelope for nothing. It deliberately does not name
-     * `groupUpdatePolicy` — a policy write moves no counter and appends no entry, so it lifts no epoch, and
-     * advertising it would send the operator into a loop that can never clear the refusal.
+     * Refuses to strand a space below the floor a removal abandoning history creates. Unlike a rotation that cuts,
+     * nobody can re-key such a space through the group afterwards: the remover lost the old key, and the pin the
+     * space holds is that key's. So only dropping the group from the space can clear this. The spaces are not
+     * named — the caller may not be in them.
      */
-    private async assertMetaSurvivesFloor(
-        groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>,
-        groupId: types.group.GroupId,
-        floor: number,
-    ) {
-        const heads = await groupRepository.state.getMetaHeadKeyVersions(groupId);
-        const stranded = ([
-            {plane: "public", at: heads.publicMeta, fix: "context.groupUpdatePublicMeta"},
-            {plane: "private", at: heads.privateMeta, fix: "context.groupUpdatePrivateMeta"},
-        ] as const).filter(entry => entry.at !== null && entry.at < floor);
-        if (stranded.length > 0) {
-            const where = stranded.map(entry => `${entry.plane} metadata sits at epoch ${entry.at}`).join(" and ");
-            const how = stranded.map(entry => entry.fix).join(" and ");
-            throw new AppException("GROUP_META_UNREACHABLE",
-                `${where}, below the requested floor ${floor}; call ${how} first to rewrite ${stranded.length > 1 ? "them" : "it"} at the current epoch`);
+    private async assertSpacesSurviveFloor(session: mongodb.ClientSession, groupId: types.group.GroupId, floor: number) {
+        if (await this.repositoryFactory.createSpaceRepository(session).isGroupHeldBelow(groupId, floor)) {
+            throw new AppException("GROUP_IN_USE", "a space holds the group's key; remove the group from every space that names it first, a removal that abandons history cannot keep them");
         }
     }
     
     /**
-     * Loads a group for a tree operation and rejects a caller working from a superseded epoch. A commit (`commit`
-     * given) must also extend the stored latest statement; `previous` is that statement, read once per commit.
+     * Loads a group for a commit, with the caller and its ACL entry `acl`, and rejects a caller working from a
+     * superseded epoch or roster. The commit must also extend the stored latest statement; `previous` is that
+     * statement, read once per commit.
      */
-    private async getGroupForTreeOperation(groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>, cloudUser: CloudUser, groupId: types.group.GroupId,
-        expectedKeyVersion: number, expectedRosterVersion: number|undefined, commit: types.cloud.GroupTreeCommitStatement): Promise<{group: db.group.Group, previous: types.cloud.GroupTreeCommitStatement}>;
-    private async getGroupForTreeOperation(groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>, cloudUser: CloudUser, groupId: types.group.GroupId,
-        expectedKeyVersion: number): Promise<{group: db.group.Group}>;
-    private async getGroupForTreeOperation(
-        groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>,
-        cloudUser: CloudUser,
-        groupId: types.group.GroupId,
-        expectedKeyVersion: number,
-        expectedRosterVersion?: number,
-        commit?: types.cloud.GroupTreeCommitStatement,
-    ): Promise<{group: db.group.Group, previous?: types.cloud.GroupTreeCommitStatement}> {
-        const group = await groupRepository.get(groupId);
+    private async loadForCommit(session: mongodb.ClientSession, cloudUser: CloudUser,
+        model: {id: types.group.GroupId, expectedKeyVersion: number, expectedRosterVersion?: number, commit: types.cloud.GroupTreeCommitStatement}, acl: AclFunctionNameX) {
+        const groupRepository = this.repositoryFactory.createGroupRepository(session);
+        const group = await groupRepository.get(model.id);
         if (!group) {
             throw new AppException("GROUP_DOES_NOT_EXIST");
         }
         // The roster plane's precondition, checked first because it is the cheaper answer: the caller can
         // re-read and re-plan without adopting a new epoch. Only the operations that write a roster entry pass
-        // one — a cut or a prune touches neither plane's counter, so a concurrent addition is no conflict.
-        if (expectedRosterVersion !== undefined && group.rosterVersion !== expectedRosterVersion) {
+        // one — a self-update touches neither plane's counter, so a concurrent addition is no conflict.
+        if (model.expectedRosterVersion !== undefined && group.rosterVersion !== model.expectedRosterVersion) {
             await this.checkCanRead(cloudUser, group);
-            throw new AppException("GROUP_ROSTER_VERSION_MISMATCH", {rosterVersion: group.rosterVersion, expected: expectedRosterVersion});
+            throw new AppException("GROUP_ROSTER_VERSION_MISMATCH", {rosterVersion: group.rosterVersion, expected: model.expectedRosterVersion});
         }
-        const currentKeyVersion = group.keyVersion;
-        if (currentKeyVersion !== expectedKeyVersion) {
+        if (group.keyVersion !== model.expectedKeyVersion) {
             // The client computed its wraps against a tree that no longer exists. Handing back the winner's
             // state lets it recompute instead of guessing — but only to somebody who may read the group: this runs
             // before the caller has passed any other gate, and the payload carries the group's key material.
             await this.checkCanRead(cloudUser, group);
             throw new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData(group));
         }
-        const previous = commit === undefined ? undefined : await this.assertStatementExtendsHead(groupRepository, cloudUser, group, commit);
-        return {group, previous};
+        const previous = await this.assertStatementExtendsHead(groupRepository, cloudUser, group, model.commit);
+        const {user, context} = await this.cloudAccessValidator.getUserFromContext(cloudUser, group.contextId);
+        this.cloudAclChecker.verifyAccess(user.acl, acl, ["groupId=" + model.id]);
+        return {groupRepository, oldGroup: group, previous, user, context};
     }
     
     /**
@@ -959,7 +1045,7 @@ export class GroupService extends BaseContainerService {
     ): Promise<{commit: TreeCommit, nodes: types.cloud.GroupTreeNode[]}> {
         const nodes = await groupRepository.state.getNodes(group.id);
         // A removal blanks every node a departing member set, so it needs who committed each `setBy`.
-        const setters = op.kind !== "remove" ? undefined : new Map((await groupRepository.state.getTreeCommitsAt(
+        const setters = op.kind !== "remove" && op.kind !== "reseat" ? undefined : new Map((await groupRepository.state.getTreeCommitsAt(
             group.id, [...new Set(nodes.filter(node => node.publicKey && node.setBy !== undefined).map(node => node.setBy!))],
         )).map(statement => [statement.seq, statement.committer]));
         const result = TreeTransitionValidator.validateCommit({
@@ -978,9 +1064,13 @@ export class GroupService extends BaseContainerService {
     /**
      * A group written under the earlier layout has no record of which commit set each node (`setBy`), which a
      * removal needs to blank everything a leaver could know, and one written before commit statements has no chain
-     * to extend; no commit makes either sound, so none is accepted. Those groups are recreated, not migrated.
+     * to extend; no commit makes either sound, so none is accepted. Those groups are recreated, not migrated. A group
+     * from Bridge 3.1.0 has neither and no rules either, and is told so first.
      */
     private assertTreeCommitsSupported(group: db.group.Group) {
+        if (!CommitStatement.isRules(group.policy)) {
+            throw new AppException("GROUP_RULES_UNSUPPORTED");
+        }
         if (group.treeVersion !== TreeMath.TREE_VERSION || group.treeCommitSeq === undefined) {
             throw new AppException("GROUP_TREE_INVALID", [{kind: "UNSUPPORTED_TREE_VERSION", treeVersion: group.treeVersion ?? null}]);
         }
@@ -1024,7 +1114,7 @@ export class GroupService extends BaseContainerService {
             addedUsers: [],
             addedManagers: [],
             removed: [],
-            policy: group.policy ?? {},
+            policy: group.policy,
             creator: group.creator,
         };
     }
@@ -1054,7 +1144,7 @@ export class GroupService extends BaseContainerService {
             groupPubKey: expected.groupPubKey,
             rosterVersion: expected.rosterVersion,
             rosterHash: TreeHash.rosterHash(expected.users, expected.managers),
-            policyHash: CommitStatement.policyHash(expected.policy, expected.creator),
+            policyHash: CommitStatement.rulesHash(expected.policy, expected.creator),
             tree: expected.tree,
             committer: caller.userId,
             committerPubKey: caller.userPubKey,
@@ -1077,15 +1167,20 @@ export class GroupService extends BaseContainerService {
      * would encrypt a later epoch's key under an earlier one, handing anyone with an old key everything after.
      */
     private assertRungsAreValid(rungs: types.cloud.GroupArchiveRungSubmission[], newKeyVersion: number, group: db.group.Group) {
-        const spans = rungs.map(rung => ({at: rung.atKeyVersion, target: rung.targetKeyVersion}));
-        const result = LadderMath.validateRungSet(spans, newKeyVersion, group.eraFloor, group.archivePrunedBelow);
+        const result = LadderMath.validateRungSubmission(rungs, newKeyVersion, group.eraFloor);
         if (!result.ok) {
             throw new AppException("GROUP_ARCHIVE_INVALID", result.problem);
         }
-        for (const rung of rungs) {
-            if (!rung.data) {
-                throw new AppException("GROUP_ARCHIVE_INVALID", {kind: "EMPTY_RUNG_DATA", at: rung.atKeyVersion, target: rung.targetKeyVersion});
-            }
+    }
+    
+    /**
+     * A group that has managers keeps at least one: with none, whatever only a manager may do (the policy, the
+     * visibility, as a rule the roster) can never be done again, and nobody can undo that. A group created with
+     * no manager at all is left alone - that is a roster frozen on purpose.
+     */
+    static assertKeepsAManager(before: types.cloud.UserId[], after: types.cloud.UserId[]) {
+        if (before.length > 0 && after.length === 0) {
+            throw new AppException("GROUP_LAST_MANAGER");
         }
     }
     
@@ -1095,12 +1190,13 @@ export class GroupService extends BaseContainerService {
      * allowance empty and with it every removal, its own included. Per member, epoch churn is bounded by the
      * number of members allowed to cause it rather than by the group; the policy decides who those are.
      *
-     * `rotate` and `remove` advance the epoch and stale every container granted to the group; `selfUpdate`
+     * `rotate` and `remove` advance the epoch (a rotation, which any member may do, also spends `rotateBurst`,
+     * `maxGroupRotationsPerMinute` a minute) and stale every container granted to the group; `selfUpdate`
      * moves no epoch but writes the tree (and shares the per-group `selfUpdate|<groupId>` too); `policy` counts
-     * policy commits; `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
+     * rule commits and `setRoles` calls; `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
      * bridge refused after hashing the tree, `stale` lost races (`chargingRefusals`).
      */
-    private static rateLimitKey(budget: "rotate"|"remove"|"selfUpdate"|"repair"|"policy"|"refused"|"stale", groupId: types.group.GroupId, userId: types.cloud.UserId): string {
+    private static rateLimitKey(budget: "rotate"|"rotateBurst"|"remove"|"selfUpdate"|"repair"|"policy"|"refused"|"stale", groupId: types.group.GroupId, userId: types.cloud.UserId): string {
         return `${budget}|${groupId}|${userId}`;
     }
     
@@ -1162,6 +1258,16 @@ export class GroupService extends BaseContainerService {
         return {keyVersion: winner.keyVersion, groupPubKey: winner.groupPubKey};
     }
     
+    /** The tree as it stands, as a commit that moves no node (rules, roles, a rotation) signs it. */
+    private static async currentTree(groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>, group: db.group.Group) {
+        return TreeHash.of({...group, nodes: await groupRepository.state.getNodes(group.id)});
+    }
+    
+    /** A lost compare-and-swap: where the winner left the epoch, as stored now (`fallback` if the group is gone). */
+    private static async rotatedAlready(groupRepository: Pick<ReturnType<RepositoryFactory["createGroupRepository"]>, "get">, fallback: db.group.Group) {
+        return new AppException("ROTATED_ALREADY", GroupService.rotatedAlreadyData((await groupRepository.get(fallback.id)) ?? fallback));
+    }
+    
     async deleteGroup(executor: Executor, id: types.group.GroupId) {
         const result = await this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
@@ -1181,7 +1287,8 @@ export class GroupService extends BaseContainerService {
                 await this.repositoryFactory.createStoreRepository(session).isGroupReferenced(oldGroup.id) ||
                 await this.repositoryFactory.createInboxRepository(session).isGroupReferenced(oldGroup.id) ||
                 await this.repositoryFactory.createKvdbRepository(session).isGroupReferenced(oldGroup.id) ||
-                await this.repositoryFactory.createStreamRoomRepository(session).isGroupReferenced(oldGroup.id);
+                await this.repositoryFactory.createStreamRoomRepository(session).isGroupReferenced(oldGroup.id) ||
+                await this.repositoryFactory.createSpaceRepository(session).isGroupReferenced(oldGroup.id);
             if (referenced) {
                 throw new AppException("GROUP_IN_USE");
             }
@@ -1235,89 +1342,55 @@ export class GroupService extends BaseContainerService {
     
 }
 
+/** The parts of an expected statement that differ per operation; the rest is derived from them. */
+type StatementExpectation = Omit<ExpectedStatement, "treeVersion"|"rosterHash"|"policyHash"|"committer"|"committerPubKey"|"committerSeat">
+    & {users: types.cloud.UserId[], managers: types.cloud.UserId[], policy: db.group.Group["policy"], creator: types.cloud.UserId};
+
 /**
- * The rate-limit units one tree operation holds. Each is reserved up front — atomically in the master, so
- * racing requests cannot all pass on the last one — and kept when the operation commits. `unlessCommitted`
- * hands back whatever the operation still holds when it fails.
+ * A group's rules are its own, signed ones (`types.cloud.GroupRules`, `CommitStatement.rulesHash`), never the
+ * context's. The context keeps only a veto: it can deny what a rule allows, never allow what it denies. Its
+ * `update` narrows `addMembers`, `removeMembers`, `replaceMemberKeys` and both metadata rules,
+ * `updatePolicy` narrows `changeRoles`, `changeRules` and `changeVisibility`, `rotateKeys` rotation and `delete`
+ * deletion. Reading and listing stay the context's (`get`, `listMy`, `listAll`), as for every container.
  */
-class Reservations {
+class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
     
-    private held = new Set<string>();
+    private static readonly VETO = {
+        addMembers: "update", removeMembers: "update", replaceMemberKeys: "update",
+        editPublicMeta: "update", editPrivateMeta: "update",
+        changeRoles: "updatePolicy", changeRules: "updatePolicy", changeVisibility: "updatePolicy",
+    } as const satisfies Record<keyof types.cloud.GroupRules, "update"|"updatePolicy">;
     
-    constructor(private limiter: GroupRotationRateLimiter) {
-    }
-    
-    async unlessCommitted<T>(run: () => Promise<T>): Promise<T> {
-        try {
-            return await run();
+    /** Throws unless the group's own rule lets the caller act, and the context does not veto it, for every one of `rules`. */
+    require(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, ...rules: (keyof types.cloud.GroupRules)[]) {
+        if (!CommitStatement.isRules(group.policy)) {
+            // A group stored before the rules format: refused, typed, until it is recreated.
+            throw new AppException("GROUP_RULES_UNSUPPORTED");
         }
-        catch (e) {
-            await this.release(...this.held);
-            throw e;
-        }
-    }
-    
-    async reserve(key: string, limit?: number): Promise<void> {
-        if (this.held.has(key)) {
-            // A transient error re-runs the whole transaction; it is still the same request.
-            return;
-        }
-        const {allowed} = await this.limiter.reserve(limit === undefined ? {key} : {key, limit});
-        if (!allowed) {
-            throw new AppException("GROUP_ROTATION_RATE_LIMIT");
-        }
-        this.held.add(key);
-    }
-    
-    async release(...keys: string[]): Promise<void> {
-        for (const key of keys) {
-            if (this.held.delete(key)) {
-                await this.limiter.release({key});
+        const isManager = group.managers.includes(user.userId);
+        for (const rule of rules) {
+            const who = group.policy[rule];
+            const ruled = who === "members" ? isManager || group.users.includes(user.userId) : who === "managers" && isManager;
+            if (!ruled || !this.contextAllows(user, context, group, GroupPolicy.VETO[rule])) {
+                throw new AppException("ACCESS_DENIED", `the group's ${rule} rule is not met`);
             }
         }
     }
     
-    /** Spends `key`, if held, and hands back everything else. */
-    async keepOnly(key: string): Promise<void> {
-        this.held.delete(key);
-        await this.release(...this.held);
-    }
-}
-
-/** The parts of an expected statement that differ per operation; the rest is derived from them. */
-type StatementExpectation = Omit<ExpectedStatement, "treeVersion"|"rosterHash"|"policyHash"|"committer"|"committerPubKey"|"committerSeat">
-    & {users: types.cloud.UserId[], managers: types.cloud.UserId[], policy: types.cloud.ContainerPolicy, creator: types.cloud.UserId};
-
-/**
- * The commit rules of a v3 group are the ones its statements sign (`CommitStatement.policyHash`): the group's own
- * value, or for an absent, `inherit` or `default` one the frozen v3 default, never the context's. The context policy
- * keeps only a veto: it can deny what the signed rule allows, never allow what it denies. Every caller of
- * these (add, remove, cutEra, prune, metadata writes, rotate, updatePolicy) gets that without a change of its own.
- */
-class GroupPolicy extends BasePolicy<db.group.Group, never> {
-    
-    canUpdateContainer(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group) {
-        return this.signed(user, context, group, "update");
+    /** Any member; there is no rule for it. */
+    canRotateContainerKeys(user: db.context.ContextUser, context: db.context.Context, group: Omit<db.group.Group, "policy">) {
+        return (this.isOnManagersList(user, group.managers) || this.isOnUsersList(user, group)) && this.contextAllows(user, context, group, "rotateKeys");
     }
     
-    canRotateContainerKeys(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group) {
-        return this.signed(user, context, group, "rotateKeys");
+    /** A manager; there is no rule for it. */
+    canDeleteContainer(user: db.context.ContextUser, context: db.context.Context, group: Omit<db.group.Group, "policy">) {
+        return this.isOnManagersList(user, group.managers) && this.contextAllows(user, context, group, "delete");
     }
     
-    canUpdateContainerPolicy(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group) {
-        return this.signed(user, context, group, "updatePolicy");
-    }
-    
-    ownerCanBeRemovedFromManagers(context: db.context.Context, group: db.group.Group) {
-        return CommitStatement.resolve(group.policy, "ownerCanBeRemovedFromManagers") === "yes"
-            && context.policy?.group?.ownerCanBeRemovedFromManagers !== "no";
-    }
-    
-    private signed(user: db.context.ContextUser, context: db.context.Context, group: db.group.Group, field: "update"|"rotateKeys"|"updatePolicy") {
-        const who = this.getPolicyUser(user, group);
+    /** The context's veto alone: only a value it set itself narrows anything. */
+    private contextAllows(user: db.context.ContextUser, context: db.context.Context, group: Omit<db.group.Group, "policy">, field: "update"|"updatePolicy"|"rotateKeys"|"delete") {
         const veto = context.policy?.group?.[field];
-        return this.policyService.userMeetsPolicy(who, CommitStatement.resolve(group.policy, field))
-            && (veto === undefined || veto === "inherit" || veto === "default" || this.policyService.userMeetsPolicy(who, veto));
+        return veto === undefined || veto === "inherit" || veto === "default" || this.policyService.userMeetsPolicy(this.getPolicyUser(user, group), veto);
     }
     
     protected isItemCreator(_user: db.context.ContextUser, _item: never) {
