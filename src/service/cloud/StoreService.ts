@@ -768,9 +768,7 @@ export class StoreService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(store, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !store.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(store, users);
         this.storeNotificationService.sendStoreCustomEvent(store, keyId, data, {id: user.userId, pub: user.userPubKey}, customChannelName, users);
         return store;
     }
