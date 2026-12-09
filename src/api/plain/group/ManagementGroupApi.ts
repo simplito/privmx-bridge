@@ -21,9 +21,9 @@ import * as types from "../../../types";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 /**
- * What an application's backend reads of groups: their state in the clear, and their signed statements. It
- * changes nothing a member signs - members, roles, rules and keys move only by a member's statement - and can
- * only delete.
+ * What an application's backend reads of groups: their state in the clear, and their signed statements. It changes
+ * nothing a member signs - members and keys move only by a member's statement - but may set roles and rules, which
+ * are the bridge's state (under the `group:write` scope), and delete.
  */
 export class ManagementGroupApi extends ManagementBaseApi implements managementGroupApi.IGroupApi {
     
@@ -89,6 +89,20 @@ export class ManagementGroupApi extends ManagementBaseApi implements managementG
         this.validateScope("group");
         const {commits, genesis} = await this.groupService.getTreeCommits(this.getPlainUser(), model.groupId, model.fromSeq, model.fromSeq + model.limit);
         return {commits, ...(genesis ? {genesisUsers: genesis.users, genesisManagers: genesis.managers} : {})};
+    }
+    
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_LAST_MANAGER", "GROUP_RULES_UNSUPPORTED"] })
+    async changeRoles(model: managementGroupApi.ChangeRolesModel): Promise<types.core.OK> {
+        this.validateScope("group:write");
+        await this.groupService.setRoles(this.getPlainUser(), model.groupId, model.changes);
+        return "OK";
+    }
+    
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_RULES_UNSUPPORTED"] })
+    async changeRules(model: managementGroupApi.ChangeRulesModel): Promise<types.core.OK> {
+        this.validateScope("group:write");
+        await this.groupService.updatePolicy(this.getPlainUser(), model.groupId, model.rules);
+        return "OK";
     }
     
     @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_IN_USE"] })

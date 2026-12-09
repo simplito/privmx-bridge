@@ -100,6 +100,14 @@ export const test = testApi("client", "group/", ManagementGroupApi, new Manageme
         genesisUsers: [],
         genesisManagers: ["john" as types.cloud.UserId],
     });
+    call("changeRoles", api => api.changeRoles({
+        groupId: groupId,
+        changes: [{userId: "alice" as types.cloud.UserId, role: "manager"}],
+    })).setResult("OK");
+    call("changeRules", api => api.changeRules({
+        groupId: groupId,
+        rules: {...group.rules!, changeVisibility: "nobody"},
+    })).setResult("OK");
     call("deleteGroup", api => api.deleteGroup({
         groupId: groupId,
     })).setResult("OK");

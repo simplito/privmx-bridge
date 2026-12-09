@@ -14,6 +14,7 @@
       "stream",
       "kvdb",
       "group",
+      "group:write",
       "space"
     ],
     "enabled": true,

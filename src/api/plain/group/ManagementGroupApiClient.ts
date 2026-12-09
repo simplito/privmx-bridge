@@ -35,6 +35,14 @@ export class ManagementGroupApiClient implements groupApi.IGroupApi {
         return await this.requester.request("group/listGroupCommits", model);
     }
     
+    async changeRoles(model: groupApi.ChangeRolesModel): Promise<types.core.OK> {
+        return await this.requester.request("group/changeRoles", model);
+    }
+    
+    async changeRules(model: groupApi.ChangeRulesModel): Promise<types.core.OK> {
+        return await this.requester.request("group/changeRules", model);
+    }
+    
     async deleteGroup(model: groupApi.DeleteGroupModel): Promise<types.core.OK> {
         return await this.requester.request("group/deleteGroup", model);
     }

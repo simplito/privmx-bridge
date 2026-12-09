@@ -22,16 +22,18 @@ const alice = "alice" as types.cloud.UserId;
 const bob = "bob" as types.cloud.UserId;
 const gone = "gone" as types.cloud.UserId;
 
-it("the backend's group and space APIs read and delete, and change nothing a member signs", () => {
+it("the backend's group and space APIs read, delete and set roles and rules, and change nothing a member signs", () => {
+    // Roles and rules are the bridge's state; members and keys move only by a member's statement, so no
+    // add/remove/reseat/rotate here.
     const methodsOf = (clazz: unknown) => ApiMethod.getExportedMethods(clazz as never).map(m => m.method).sort();
-    assert.deepStrictEqual(methodsOf(ManagementGroupApi), ["deleteGroup", "deleteManyGroups", "getGroup", "listGroupCommits", "listGroups", "listGroupsOfUser"]);
+    assert.deepStrictEqual(methodsOf(ManagementGroupApi), ["changeRoles", "changeRules", "deleteGroup", "deleteManyGroups", "getGroup", "listGroupCommits", "listGroups", "listGroupsOfUser"]);
     assert.deepStrictEqual(methodsOf(ManagementSpaceApi), ["deleteSpace", "getSpace", "listSpaces"]);
 });
 
 /** Rules other than the defaults, served as stored. */
 const RULES: types.cloud.GroupRules = {...CommitStatement.DEFAULT_RULES, addMembers: "members", changeVisibility: "nobody"};
 
-it("serves a group's members with roles and keys, its signed rules, and no private field", () => {
+it("serves a group's members with roles and keys, its rules, and no private field", () => {
     const group = {
         id: "g" as types.group.GroupId, contextId: "c" as types.context.ContextId, creator: alice,
         createDate: 1 as types.core.Timestamp, lastModificationDate: 2 as types.core.Timestamp,

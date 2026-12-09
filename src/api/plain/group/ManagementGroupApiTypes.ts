@@ -35,14 +35,14 @@ export interface Group {
     lastModificationDate: types.core.Timestamp;
     /** Current epoch of the group's key: what a write has to have been made under */
     keyVersion: number;
-    /** Moves with every change of members, roles or key */
+    /** Moves with every change of members or key */
     rosterVersion: number;
     /** Number of the group's latest signed statement */
     lastCommitSeq: number;
     /** Members with their roles */
     members: GroupMember[];
-    /** The group's signed rules: who may do what to the group (see `types.cloud.GroupRules`); absent for a group
-     *  stored before the rules format */
+    /** The group's rules: who may do what to the group (see `types.cloud.GroupRules`); absent for a group stored
+     *  before the rules format */
     rules?: types.cloud.GroupRules;
     /** Who beside the members may read the group's key and roster */
     visibleTo: types.cloud.GroupVisibility;
@@ -111,6 +111,27 @@ export interface ListGroupCommitsResult {
     genesisUsers?: types.cloud.UserId[];
     /** With seq 1: the managers the group was created with (see `genesisUsers`) */
     genesisManagers?: types.cloud.UserId[];
+}
+
+export interface GroupRoleChange {
+    /** Member's ID */
+    userId: types.cloud.UserId;
+    /** The member's role after the change */
+    role: types.cloud.ContainerRole;
+}
+
+export interface ChangeRolesModel {
+    /** Group's ID */
+    groupId: types.group.GroupId;
+    /** Members of the group with their new roles, each at most once, at least one of them changing */
+    changes: GroupRoleChange[];
+}
+
+export interface ChangeRulesModel {
+    /** Group's ID */
+    groupId: types.group.GroupId;
+    /** The group's new rules, all eight */
+    rules: types.cloud.GroupRules;
 }
 
 export interface DeleteGroupModel {
@@ -182,11 +203,26 @@ export interface IGroupApi {
     listGroupsOfUser(model: ListGroupsOfUserModel): Promise<ListGroupsOfUserResult>;
     
     /**
-    * Lists the signed statements of a group: its creation and every change of members, roles, rules and key
+    * Lists the signed statements of a group: its creation and every change of members and key
     * @param model Group's ID, the statement to start after, limit
     * @returns List of statements
     */
     listGroupCommits(model: ListGroupCommitsModel): Promise<ListGroupCommitsResult>;
+    
+    /**
+    * Changes the roles of members of a group, whatever the group's own rules say. Needs the `group:write` scope.
+    * A group that has managers keeps at least one
+    * @param model Group's ID, members with their new roles
+    * @returns "OK"
+    */
+    changeRoles(model: ChangeRolesModel): Promise<types.core.OK>;
+    
+    /**
+    * Replaces the rules of a group, whatever the group's own rules say. Needs the `group:write` scope
+    * @param model Group's ID, the new rules
+    * @returns "OK"
+    */
+    changeRules(model: ChangeRulesModel): Promise<types.core.OK>;
     
     /**
     * Deletes the group with given ID

@@ -38,6 +38,16 @@ export class ManagementGroupApiValidator extends BaseValidator {
             limit: this.builder.range(this.builder.int, 1, 100),
         }));
         
+        this.registerMethod("changeRoles", this.builder.createObject({
+            groupId: this.tv.groupId,
+            changes: this.tv.groupRoleChanges,
+        }));
+        
+        this.registerMethod("changeRules", this.builder.createObject({
+            groupId: this.tv.groupId,
+            rules: this.tv.groupRules,
+        }));
+        
         this.registerMethod("deleteGroup", this.builder.createObject({
             groupId: this.tv.groupId,
         }));

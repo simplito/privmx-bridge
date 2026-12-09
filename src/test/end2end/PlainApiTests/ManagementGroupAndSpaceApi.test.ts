@@ -105,6 +105,23 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         await shouldThrowErrorWithCode(() => this.plainApis.groupApi.listGroups({contextId: "no-such-context" as types.context.ContextId, ...page}), "CONTEXT_DOES_NOT_EXIST");
     }
     
+    @Test()
+    async shouldLetTheBackendSetRolesAndRulesWithoutAStatement() {
+        // Roles and rules grant no key: they are the bridge's, so the backend may set them whatever the group's own
+        // rules say, and no statement or counter moves.
+        const groupId = await this.createGroup({changeRoles: "nobody", changeRules: "nobody"});
+        assert(await this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: bob, role: "manager"}]}) === "OK", "group/changeRoles did not return OK");
+        const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
+        assert(await this.plainApis.groupApi.changeRules({groupId, rules}) === "OK", "group/changeRules did not return OK");
+        const {group} = await this.plainApis.groupApi.getGroup({groupId});
+        assert(group.members.some(m => m.userId === bob && m.role === "manager"), `bob should be a manager: ${JSON.stringify(group.members)}`);
+        assert(JSON.stringify(group.rules) === JSON.stringify(rules), `rules mismatch: ${JSON.stringify(group.rules)}`);
+        assert(group.lastCommitSeq === 1 && group.rosterVersion === 1 && group.keyVersion === 1, "nothing signed or versioned moved");
+        // A group that has managers keeps one.
+        await this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: me, role: "user"}]});
+        await shouldThrowErrorWithCode(() => this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: bob, role: "user"}]}), "GROUP_LAST_MANAGER");
+    }
+    
     private async createSpace(groupId: types.group.GroupId) {
         const data = Buffer.from("wrap").toString("base64") as types.core.Base64;
         const resourceId = this.helpers.generateResourceId();
