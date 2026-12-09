@@ -64,9 +64,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             // One: the group is a grantee of itself and has exactly one grant key per epoch.
             groupKeys: this.builder.optional(this.tv.cloudGroupKeyEntrySetForNewGroup),
-            // The policy is `commit.policy`, signed into the chain by `policyHash`.
             tree: this.tv.groupTreeState,
-            commit: this.tv.groupTreeCommitStatementWithPolicy,
+            commit: this.tv.groupTreeCommitStatement,
+            policy: this.builder.optional(this.tv.groupRules),
         }));
         // One plane per method, and `createObject` is strict — so a request here structurally cannot carry the
         // other plane's envelope or the policy. That is what makes the per-plane ACL entry bound the effect
@@ -86,13 +86,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             version: this.builder.int,
         }));
-        // A policy change is a signed commit like any other: the policy is `commit.policy`, CAS-ed on both
-        // counters. The old `{id, policy}` shape is refused.
         this.registerMethod("groupUpdatePolicy", this.builder.createObject({
             id: this.tv.groupId,
-            commit: this.tv.groupTreeCommitStatementWithPolicy,
-            expectedKeyVersion: this.builder.int,
-            expectedRosterVersion: this.builder.int,
+            policy: this.tv.groupRules,
         }));
         this.registerMethod("groupGenerateNewKey", this.builder.createObject({
             id: this.tv.groupId,
@@ -163,15 +159,7 @@ export class ContextApiValidator extends BaseValidator {
         this.registerMethod("groupReseat", removal);
         this.registerMethod("groupSetRoles", this.builder.createObject({
             id: this.tv.groupId,
-            changes: this.builder.createListWithRangeLength(this.builder.createObject({
-                userId: this.tv.cloudUserId,
-                role: this.tv.containerRole,
-            }), 1, TypesValidator.MAX_GROUP_BATCH),
-            keyId: this.tv.keyId,
-            data: this.tv.groupData,
-            commit: this.tv.groupTreeCommitStatement,
-            expectedKeyVersion: this.builder.int,
-            expectedRosterVersion: this.builder.int,
+            changes: this.tv.groupRoleChanges,
         }));
         this.registerMethod("groupSelfUpdate", this.builder.createObject({
             id: this.tv.groupId,

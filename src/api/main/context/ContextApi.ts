@@ -23,6 +23,7 @@ import { RequestLogger } from "../../../service/log/RequestLogger";
 import * as db from "../../../db/Model";
 import * as contextApi from "./ContextApiTypes";
 import * as types from "../../../types";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 export class ContextApi extends BaseApi implements contextApi.IContextApi {
     
     /** What one `groupGetMany` answer may carry before the rest of its ids are left for single reads. */
@@ -83,7 +84,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     @ApiMethod({})
     async groupCreate(model: contextApi.GroupCreateModel): Promise<contextApi.GroupCreateResult> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.createGroup(cloudUser, model.resourceId, model.contextId, model.type, model.groupPubKey, model.users, model.managers, model.data, model.publicMeta, model.privateMeta, model.keyId, model.commit.policy!, model.tree, model.commit, model.groupKeys, model.visibleTo);
+        const group = await this.groupService.createGroup(cloudUser, model.resourceId, model.contextId, model.type, model.groupPubKey, model.users, model.managers, model.data, model.publicMeta, model.privateMeta, model.keyId, model.policy ?? CommitStatement.DEFAULT_RULES, model.tree, model.commit, model.groupKeys, model.visibleTo);
         this.requestLogger.setContextId(group.contextId);
         return {groupId: group.id};
     }
@@ -107,7 +108,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     @ApiMethod({})
     async groupUpdatePolicy(model: contextApi.GroupUpdatePolicyModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.updatePolicy(cloudUser, model);
+        const group = await this.groupService.updatePolicy(cloudUser, model.id, model.policy);
         this.requestLogger.setContextId(group.contextId);
         return "OK";
     }
@@ -231,7 +232,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     @ApiMethod({})
     async groupSetRoles(model: contextApi.GroupSetRolesModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.setRoles(cloudUser, model);
+        const group = await this.groupService.setRoles(cloudUser, model.id, model.changes);
         this.requestLogger.setContextId(group.contextId);
         return "OK";
     }

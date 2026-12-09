@@ -20,7 +20,7 @@ import { GroupNotificationService } from "../../../service/cloud/GroupNotificati
 import { GroupService } from "../../../service/cloud/GroupService";
 import { StreamNotificationService } from "../../../service/cloud/StreamNotificationService";
 import { createGroupRepositoryMock, createMock, fakeRateLimiter, hasNoCalls, hasOneCall, hasOneCallWithArguments, mock } from "../../testUtils/TestUtils";
-import { buildTree, creationStatement, planCommit, PlanOp, policyStatement, rotationGrantEdge, rotationStatement, rungsFor, settersOf, signStatement, statementFor, userKeys } from "../../testUtils/TreeFixtures";
+import { buildTree, creationStatement, planCommit, PlanOp, rotationGrantEdge, rotationStatement, rungsFor, settersOf, signStatement, statementFor, userKeys } from "../../testUtils/TreeFixtures";
 import * as types from "../../../types";
 import * as db from "../../../db/Model";
 import * as mongodb from "mongodb";
@@ -201,8 +201,7 @@ function createGroupService(group: TreeGroup = treeBackedGroup(), options: {rate
     mock(groupRepository, "removeMembersWithTransition", applied as never);
     mock(groupRepository, "selfUpdateWithTransition", (async () => !options.casMiss) as never);
     mock(groupRepository, "generateNewGroupKey", (async () => ({...group, keyVersion: group.keyVersion + 1})) as never);
-    mock(groupRepository, "updatePolicyWithStatement", (options.casMiss ? async () => null
-        : async (g: db.group.Group, _m: types.cloud.UserId, policy: types.cloud.GroupRules, statement: types.cloud.GroupTreeCommitStatement) => ({...g, policy, treeCommitSeq: statement.seq})) as never);
+    mock(groupRepository, "setRules", (async (g: db.group.Group, policy: types.cloud.GroupRules) => ({...g, policy})) as never);
     // A commit is checked against every node record of the group.
     mock(groupRepository.state, "getNodes", (async () => group.tree.nodes) as never);
     mock(groupRepository.state, "getTreeCommitsAt", (async (_id: types.group.GroupId, seqs: number[]) => seqs
@@ -245,9 +244,8 @@ function storedLatest(group: TreeGroup): types.cloud.GroupTreeCommitStatement {
     const seq = group.treeCommitSeq ?? 0;
     return {seq, prevDigest: "", op: "selfUpdate", groupId: group.id, treeVersion: 2, date: 0, keyVersion: 1,
         groupPubKey: "pk" as types.cloud.GroupPubKey, rosterVersion: 1, rosterHash: "00".repeat(32), treeHash: "00".repeat(32),
-        policyHash: CommitStatement.rulesHash(group.policy, group.creator).toString("hex"),
         committer: (settersOf(group.tree).get(seq) ?? janek) as types.cloud.UserId, committerPubKey: "pub" as types.cloud.UserPubKey,
-        committerSeat: 0, path: [], addedUsers: [], addedManagers: [], removed: [], signature: "sig" as types.core.EccSignature};
+        committerSeat: 0, path: [], added: [], removed: [], signature: "sig" as types.core.EccSignature};
 }
 
 /** The commit an honest `committer` plans for `op`, with its signed statement; the roster after it is derived. */
@@ -263,7 +261,6 @@ function honestCommit(group: TreeGroup, op: PlanOp, overrides: {groupPubKey?: ty
         rosterVersion: group.rosterVersion + (op.kind === "selfUpdate" ? 0 : 1),
         users: [...group.users.filter(u => !leaving.has(u)), ...added.filter(m => !addedManagers.includes(m))],
         managers: [...group.managers.filter(u => !leaving.has(u)), ...addedManagers],
-        addedManagers,
         previous,
         // As the endpoint's chainTo: a chain's dates never go back.
         date: Math.max(DateUtils.now(), previous.date),
@@ -1254,19 +1251,18 @@ it("selfUpdate that would move the epoch is refused", async () => {
 });
 
 // A group from before tree version 3 or before commit statements is recreated, not migrated.
-each<[Partial<TreeGroup>, "selfUpdate"|"add"|"policy"]>([
+each<[Partial<TreeGroup>, "selfUpdate"|"add"]>([
     [{treeVersion: undefined}, "selfUpdate"],
     [{treeVersion: undefined}, "add"],
     [{treeVersion: 2}, "selfUpdate"],
     [{treeCommitSeq: undefined}, "selfUpdate"],
-    [{treeCommitSeq: undefined}, "policy"],
+    [{treeCommitSeq: undefined}, "add"],
 ]).it("no commit is accepted on a legacy group (%#)", async ([override, op]) => {
     const group = treeBackedGroup(override);
     const {groupService, groupRepository} = createGroupService(group);
     const runs: Record<typeof op, [() => Promise<unknown>, Mock]> = {
         selfUpdate: [() => groupService.selfUpdate(aliceCloudUser, selfUpdateModel(group, alice)), groupRepository.selfUpdateWithTransition],
         add: [() => groupService.addMembers(janekCloudUser, additionModel(group, 4)), groupRepository.addMembersWithTransition],
-        policy: [() => groupService.updatePolicy(janekCloudUser, policyModel(group, CommitStatement.DEFAULT_RULES)), groupRepository.updatePolicyWithStatement],
     };
     const [run, write] = runs[op];
     const error = await expectFailure("GROUP_TREE_INVALID", run);
@@ -1354,7 +1350,7 @@ it("SECURITY: a statement that does not describe the state the commit leaves beh
 
 it("SECURITY: a statement must extend exactly the latest one stored, else it lost a race (retryable)", async () => {
     // What the signer saw as the history is part of what it signs; any other base is a fork. Any
-    // commit can move the head (a policy commit moves nothing else), so a statement on another base is
+    // commit moves the head, so a statement on another base is
     // answered as a lost race, before the tree is read and charged to nothing.
     const group = treeBackedGroup();
     const {groupService, groupRepository, groupRotationRateLimiter} = createGroupService(group);
@@ -1380,17 +1376,19 @@ it("SECURITY: a statement dated before the one it extends is refused", async () 
     hasNoCalls(groupRepository.selfUpdateWithTransition);
 });
 
-it("an addition's statement names newcomers by role", async () => {
+it("an addition's statement names the newcomers, not their roles: those come from the request", async () => {
     const group = treeBackedGroup();
     const {groupService, groupRepository} = createGroupService(group);
     const {plan, commit} = honestCommit(group, {kind: "add", committer: janek, members: [dave], positions: [4]}, {addedManagers: [dave]});
-    assert.deepStrictEqual([commit.addedUsers, commit.addedManagers], [[], [dave]]);
+    assert.deepStrictEqual(commit.added, [dave]);
     await groupService.addMembers(janekCloudUser, {
         id: groupId, members: [{userId: dave, role: "manager"}], keyId, data,
         transition: {baseKeyVersion: EPOCH, positions: [4], seatedNodes: plan.refreshedNodes, edges: plan.edges}, commit,
         expectedKeyVersion: EPOCH, expectedRosterVersion: group.rosterVersion,
     });
     hasOneCall(groupRepository.addMembersWithTransition);
+    const [{newUsers, newManagers}] = groupRepository.addMembersWithTransition.mock.calls[0];
+    assert.deepStrictEqual([newUsers, newManagers], [[], [dave]]);
 });
 
 it("a creation's statement is seq 1, names the resourceId the creator chose, and binds the genesis roster by hash alone", async () => {
@@ -1403,8 +1401,10 @@ it("a creation's statement is seq 1, names the resourceId the creator chose, and
     assert.deepStrictEqual(await statementProblems(() => create(creation(tree, [alice, bob, carol], [janek]))), ["groupId"]);
     assert.deepStrictEqual(await statementProblems(() => create(signStatement({...signed, seq: 2}, "janek"))), ["seq"]);
     // No deltas, or every read citing seq 1 would carry the whole roster; `getTreeCommits` serves it from seq 0.
-    assert.deepStrictEqual([signed.addedUsers, signed.addedManagers], [[], []]);
-    assert.deepStrictEqual(await statementProblems(() => create(signStatement({...signed, addedUsers: [alice]}, "janek"))), ["addedUsers"]);
+    assert.deepStrictEqual(signed.added, []);
+    assert.deepStrictEqual(await statementProblems(() => create(signStatement({...signed, added: [alice]}, "janek"))), ["added"]);
+    // The members, whatever their role: a creator who signed another split of the same members is fine.
+    await create(creationStatement(tree, "janek", {groupId: resourceId, groupPubKey, users: [bob, carol, janek], managers: [alice]}));
 });
 
 it("getTreeCommits serves a page up to the latest, never past it", async () => {
@@ -1471,99 +1471,41 @@ function rotationModel(group: TreeGroup, edge: (honest: types.cloud.GroupTreeEdg
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// the signed group policy
+// the group's rules: bridge state, not signed
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The `groupUpdatePolicy` request `committer` signs to set `policy`, extending the stored latest statement. */
-function policyModel(group: TreeGroup, policy: types.cloud.GroupRules, committer = "janek") {
-    return {
-        id: groupId,
-        commit: policyStatement(group.tree, (group.treeCommitSeq ?? 0) + 1, group.keyVersion, committer, policy, {
-            groupId: group.id, groupPubKey: group.groupPubKey, rosterVersion: group.rosterVersion, users: group.users, managers: group.managers,
-            previous: storedLatest(group), creator: group.creator,
-        }),
-        expectedKeyVersion: group.keyVersion,
-        expectedRosterVersion: group.rosterVersion,
-    };
-}
-
-it("a policy change is a commit: the statement and the policy it carries are stored together", async () => {
+it("a rules change stores the rules alone: no statement, no counter, and a policyUpdated event", async () => {
     const group = treeBackedGroup();
     const {groupService, groupRepository, groupNotificationService} = createGroupService(group);
-    const model = policyModel(group, OTHER_RULES);
-    await groupService.updatePolicy(janekCloudUser, model);
-    hasOneCall(groupRepository.updatePolicyWithStatement);
-    const [, modifier, policy, statement] = groupRepository.updatePolicyWithStatement.mock.calls[0];
-    assert.strictEqual(modifier, janek);
-    assert.deepStrictEqual(policy, OTHER_RULES);
-    assert.strictEqual(statement, model.commit);
-    hasOneCall(groupNotificationService.sendUpdatedGroup);
+    const updated = await groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES);
+    hasOneCall(groupRepository.setRules);
+    const [, policy, modifier] = groupRepository.setRules.mock.calls[0];
+    assert.deepStrictEqual([policy, modifier], [OTHER_RULES, janek]);
+    assert.deepStrictEqual([updated.treeCommitSeq, updated.rosterVersion, updated.keyVersion], [group.treeCommitSeq, group.rosterVersion, group.keyVersion]);
+    assert.strictEqual(groupNotificationService.sendUpdatedGroup.mock.calls[0][2], "policyUpdated");
 });
 
-it("SECURITY: updatePolicy whose policyHash does not match the policy it carries is refused", async () => {
+it("SECURITY: a rules change by a member without changeRules is refused", async () => {
     const group = treeBackedGroup();
     const {groupService, groupRepository} = createGroupService(group);
-    const model = policyModel(group, OTHER_RULES);
-    // The bridge would store the defaults under a hash every client reads as OTHER_RULES.
-    const swapped = {...model, commit: signStatement({...model.commit, policy: CommitStatement.DEFAULT_RULES}, "janek")};
-    assert.deepStrictEqual(await statementProblems(() => groupService.updatePolicy(janekCloudUser, swapped)), ["policyHash"]);
-    hasNoCalls(groupRepository.updatePolicyWithStatement);
+    await expectFailure("ACCESS_DENIED", () => groupService.updatePolicy(aliceCloudUser, groupId, {...CommitStatement.DEFAULT_RULES, changeRules: "members"}));
+    hasNoCalls(groupRepository.setRules);
 });
 
-it("SECURITY: a policy statement by a member without changeRules is refused", async () => {
-    const group = treeBackedGroup();
-    const {groupService, groupRepository} = createGroupService(group);
-    await expectFailure("ACCESS_DENIED", () => groupService.updatePolicy(aliceCloudUser, policyModel(group, {...CommitStatement.DEFAULT_RULES, changeRules: "members"}, "alice")));
-    hasNoCalls(groupRepository.updatePolicyWithStatement);
+it("SECURITY: a rules change takes effect for the next commit, whose statement does not name the rules", async () => {
+    const group = treeBackedGroup({users: [bob, carol], tree: buildTree(["janek", "", "bob", "carol"], EPOCH)});
+    const before = createGroupService(group);
+    await before.groupService.addMembers(janekCloudUser, additionModel(group));
+    const closed = createGroupService({...group, policy: {...CommitStatement.DEFAULT_RULES, addMembers: "nobody"}});
+    await expectFailure("ACCESS_DENIED", () => closed.groupService.addMembers(janekCloudUser, additionModel(group)));
+    hasNoCalls(closed.groupRepository.addMembersWithTransition);
 });
 
-it("SECURITY: every commit's statement must sign the stored policy's hash", async () => {
-    // A statement signing any other policy would be served as if that policy were the group's.
-    const group = treeBackedGroup({users: [bob, carol], tree: buildTree(["janek", "", "bob", "carol"], EPOCH), policy: OTHER_RULES});
-    const {groupService, groupRepository} = createGroupService(group);
-    const other = CommitStatement.rulesHash(CommitStatement.DEFAULT_RULES, janek).toString("hex");
-    const resign = <T extends {commit: types.cloud.GroupTreeCommitStatement}>(model: T): T =>
-        ({...model, commit: signStatement({...model.commit, policyHash: other}, "janek")});
-    assert.deepStrictEqual(await statementProblems(() => groupService.addMembers(janekCloudUser, resign(additionModel(group)))), ["policyHash"]);
-    assert.deepStrictEqual(await statementProblems(() => groupService.removeMembers(janekCloudUser, resign(removalModel(group, 2)))), ["policyHash"]);
-    assert.deepStrictEqual(await statementProblems(() => groupService.selfUpdate(janekCloudUser, resign(selfUpdateModel(group, janek)))), ["policyHash"]);
-    assert.deepStrictEqual(await statementProblems(() => groupService.generateNewGroupKey(janekCloudUser, resign(rotationModel(group)))), ["policyHash"]);
-    hasNoCalls(groupRepository.addMembersWithTransition);
-    hasNoCalls(groupRepository.removeMembersWithTransition);
-    hasNoCalls(groupRepository.selfUpdateWithTransition);
-    hasNoCalls(groupRepository.generateNewGroupKey);
-});
-
-it("SECURITY: a wider context policy does not let a plain member add: the signed addMembers rule decides", async () => {
+it("SECURITY: a wider context policy does not let a plain member add: the group's addMembers rule decides", async () => {
     const group = treeBackedGroup({users: [bob, carol], tree: buildTree(["janek", "", "bob", "carol"], EPOCH)});
     const {groupService, groupRepository} = createGroupService(group, {contextPolicy: {group: {update: "all"}}});
     await expectFailure("ACCESS_DENIED", () => groupService.addMembers(aliceCloudUser, additionModel(group)));
     hasNoCalls(groupRepository.addMembersWithTransition);
-});
-
-it("a policy change losing the CAS to an addition is answered as a lost race and stores nothing", async () => {
-    const group = treeBackedGroup();
-    const lost = createGroupService(group, {casMiss: true});
-    await expectFailure("ROTATED_ALREADY", () => lost.groupService.updatePolicy(janekCloudUser, policyModel(group, OTHER_RULES)));
-    hasNoCalls(lost.groupNotificationService.sendUpdatedGroup);
-    // Planned on a roster an addition has since moved: the cheaper precondition answers first.
-    const moved = createGroupService({...group, rosterVersion: group.rosterVersion + 1});
-    await expectFailure("GROUP_ROSTER_VERSION_MISMATCH", () => moved.groupService.updatePolicy(janekCloudUser, policyModel(group, OTHER_RULES)));
-    hasNoCalls(moved.groupRepository.updatePolicyWithStatement);
-});
-
-it("an addition, removal, selfUpdate and rotation planned before a policy commit are answered ROTATED_ALREADY before the tree is read, and charged nothing", async () => {
-    const group = treeBackedGroup({users: [bob, carol], tree: buildTree(["janek", "", "bob", "carol"], EPOCH)});
-    const planned = {add: additionModel(group), remove: removalModel(group, 2), selfUpdate: selfUpdateModel(group, janek), rotate: rotationModel(group)};
-    // A policy commit landed meanwhile: one more statement, nothing else moved.
-    const after = {...group, treeCommitSeq: group.treeCommitSeq! + 1};
-    const {groupService, groupRepository, groupRotationRateLimiter} = createGroupService(after);
-    await expectFailure("ROTATED_ALREADY", () => groupService.addMembers(janekCloudUser, planned.add));
-    await expectFailure("ROTATED_ALREADY", () => groupService.removeMembers(janekCloudUser, planned.remove));
-    await expectFailure("ROTATED_ALREADY", () => groupService.selfUpdate(janekCloudUser, planned.selfUpdate));
-    await expectFailure("ROTATED_ALREADY", () => groupService.generateNewGroupKey(janekCloudUser, planned.rotate));
-    hasNoCalls(groupRepository.state.getNodes);
-    hasNoCalls(groupRotationRateLimiter.reserve);
 });
 
 it("an addition listing a user twice is refused", async () => {
@@ -1575,22 +1517,13 @@ it("an addition listing a user twice is refused", async () => {
     hasNoCalls(groupRepository.addMembersWithTransition);
 });
 
-it("a refused policy statement is charged to the caller's own budget", async () => {
-    const group = treeBackedGroup();
-    const {groupService, groupRotationRateLimiter} = createGroupService(group);
-    const model = policyModel(group, OTHER_RULES);
-    const bad = {...model, commit: signStatement({...model.commit, treeHash: "00".repeat(32)}, "janek")};
-    assert.deepStrictEqual(await statementProblems(() => groupService.updatePolicy(janekCloudUser, bad)), ["treeHash"]);
-    assert.deepStrictEqual(groupRotationRateLimiter.kept, [`refused|${groupId}|${janek}`]);
-});
-
-it("no commit is accepted on a group whose latest statement predates policyHash", async () => {
+it("no commit is accepted on a group whose latest statement still signs roles and rules", async () => {
     // Recreated, not migrated: answered as unsupported, never as a TypeError or a lost race to retry forever.
     const group = treeBackedGroup({users: [bob, carol], tree: buildTree(["janek", "", "bob", "carol"], EPOCH)});
     const {groupService, groupRepository} = createGroupService(group);
-    const models = {add: additionModel(group), remove: removalModel(group, 2), selfUpdate: selfUpdateModel(group, janek), rotate: rotationModel(group), policy: policyModel(group, CommitStatement.DEFAULT_RULES)};
-    const legacy: Partial<types.cloud.GroupTreeCommitStatement> = {...storedLatest(group)};
-    delete legacy.policyHash;
+    const models = {add: additionModel(group), remove: removalModel(group, 2), selfUpdate: selfUpdateModel(group, janek), rotate: rotationModel(group)};
+    const legacy: Partial<types.cloud.GroupTreeCommitStatement>&Record<string, unknown> = {...storedLatest(group), addedUsers: [], addedManagers: [], policyHash: "00".repeat(32)};
+    delete legacy.added;
     mock(groupRepository.state, "getTreeCommitsAt", (async () => [legacy]) as never);
     const unsupported = async (run: () => Promise<unknown>) => {
         const error = await expectFailure("GROUP_TREE_INVALID", run);
@@ -1600,7 +1533,6 @@ it("no commit is accepted on a group whose latest statement predates policyHash"
     await unsupported(() => groupService.removeMembers(janekCloudUser, models.remove));
     await unsupported(() => groupService.selfUpdate(janekCloudUser, models.selfUpdate));
     await unsupported(() => groupService.generateNewGroupKey(janekCloudUser, models.rotate));
-    await unsupported(() => groupService.updatePolicy(janekCloudUser, models.policy));
 });
 
 it("a commit reads the latest statement once", async () => {
@@ -1609,24 +1541,14 @@ it("a commit reads the latest statement once", async () => {
     const self = createGroupService(group);
     await self.groupService.selfUpdate(aliceCloudUser, selfUpdateModel(group, alice));
     assert.strictEqual(latestReads(self.groupRepository.state.getTreeCommitsAt.mock.calls), 1);
-    const policy = createGroupService(group);
-    await policy.groupService.updatePolicy(janekCloudUser, policyModel(group, OTHER_RULES));
-    assert.strictEqual(latestReads(policy.groupRepository.state.getTreeCommitsAt.mock.calls), 1);
 });
 
-it("a creation's statement carries the policy the group stores and hashes it with the creator", async () => {
+it("a creation stores the rules it is given; its statement does not sign them", async () => {
     const tree = buildTree(SEATING, 1);
-    const policy = OTHER_RULES;
-    const statement = creationStatement(tree, "janek", {groupId: RESOURCE_ID, groupPubKey, users: [alice, bob, carol], managers: [janek], policy});
-    assert.strictEqual(statement.policyHash, CommitStatement.rulesHash(policy, janek).toString("hex"));
+    const statement = creationStatement(tree, "janek", {groupId: RESOURCE_ID, groupPubKey, users: [alice, bob, carol], managers: [janek]});
     const {groupService, groupRepository} = createGroupService();
-    await groupService.createGroup(janekCloudUser, RESOURCE_ID, contextId, undefined, groupPubKey, [alice, bob, carol], [janek], data, data, data, keyId, policy, tree, statement);
-    assert.deepStrictEqual(groupRepository.createGroup.mock.calls[0][11], policy);
-    // A statement signing another policy than the one the group stores is refused.
-    const other = createGroupService();
-    assert.deepStrictEqual(await statementProblems(() => other.groupService.createGroup(janekCloudUser, RESOURCE_ID, contextId, undefined, groupPubKey,
-        [alice, bob, carol], [janek], data, data, data, keyId, CommitStatement.DEFAULT_RULES, tree, statement)), ["policyHash"]);
-    hasNoCalls(other.groupRepository.createGroup);
+    await groupService.createGroup(janekCloudUser, RESOURCE_ID, contextId, undefined, groupPubKey, [alice, bob, carol], [janek], data, data, data, keyId, OTHER_RULES, tree, statement);
+    assert.deepStrictEqual(groupRepository.createGroup.mock.calls[0][11], OTHER_RULES);
 });
 
 /** The edge problems a rotation with `edge` is refused with, after checking nothing was stored. */
@@ -1954,7 +1876,7 @@ it("SECURITY: five concurrent repairs of one span store at most four rungs", asy
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// the group's signed rules: every operation needs each rule whose responsibility it touches
+// the group's rules: every operation needs each rule whose responsibility it touches
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The default rules with `changes` over them, on a group otherwise as `overrides` says. */
@@ -2060,11 +1982,11 @@ it("SECURITY: the context's update vetoes the roster, reseat and metadata rules;
     await expectFailure("ACCESS_DENIED", () => update.groupService.updatePublicMeta(janekCloudUser, {id: groupId, data, keyId, version: 1 as types.group.GroupVersion}));
     await expectFailure("ACCESS_DENIED", () => update.groupService.reseatMembers(janekCloudUser, removalModel(update.group, 2)));
     await expectFailure("ACCESS_DENIED", () => update.groupService.removeMembers(janekCloudUser, removalModel(update.group, 2)));
-    await update.groupService.updatePolicy(janekCloudUser, policyModel(update.group, OTHER_RULES));
-    hasOneCall(update.groupRepository.updatePolicyWithStatement);
+    await update.groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES);
+    hasOneCall(update.groupRepository.setRules);
     
     const updatePolicy = createGroupService(treeBackedGroup(), {contextPolicy: {group: {updatePolicy: "none"}}});
-    await expectFailure("ACCESS_DENIED", () => updatePolicy.groupService.updatePolicy(janekCloudUser, policyModel(updatePolicy.group, OTHER_RULES)));
+    await expectFailure("ACCESS_DENIED", () => updatePolicy.groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES));
     await updatePolicy.groupService.removeMembers(janekCloudUser, removalModel(updatePolicy.group, 2));
     hasOneCall(updatePolicy.groupRepository.removeMembersWithTransition);
 });
@@ -2078,7 +2000,7 @@ it("a group whose stored policy is not a rules object is refused with a typed er
     const {groupService, groupRepository} = createGroupService(legacy);
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.removeMembers(janekCloudUser, removalModel(legacy, 2)));
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.setVisibility(janekCloudUser, groupId, "context"));
-    // A rotation takes no rule, but its statement signs the stored rules: refused the same way.
+    // A rotation takes no rule, but a group not yet in the rules format takes no commit: refused the same way.
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.generateNewGroupKey(janekCloudUser, rotationModel(legacy)));
     hasNoCalls(groupRepository.removeMembersWithTransition);
     hasNoCalls(groupRepository.generateNewGroupKey);
@@ -2095,10 +2017,10 @@ it("a group stored by Bridge 3.1.0 is refused with GROUP_RULES_UNSUPPORTED on ev
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.addMembers(janekCloudUser, additionModel(old, 4)));
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.removeMembers(janekCloudUser, removalModel(old, 2)));
     await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.generateNewGroupKey(janekCloudUser, rotationModel(old)));
-    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.updatePolicy(janekCloudUser, policyModel(old, CommitStatement.DEFAULT_RULES)));
+    await expectFailure("GROUP_RULES_UNSUPPORTED", () => groupService.updatePolicy(janekCloudUser, groupId, CommitStatement.DEFAULT_RULES));
     hasNoCalls(groupRepository.selfUpdateWithTransition);
     hasNoCalls(groupRepository.addMembersWithTransition);
     hasNoCalls(groupRepository.removeMembersWithTransition);
     hasNoCalls(groupRepository.generateNewGroupKey);
-    hasNoCalls(groupRepository.updatePolicyWithStatement);
+    hasNoCalls(groupRepository.setRules);
 });

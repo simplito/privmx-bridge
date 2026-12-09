@@ -32,14 +32,15 @@ const resourceId = "8b3f4c2e-1d5a-4e6b-9c7d-0a1b2c3d4e5f" as types.core.ClientRe
 function validStatement(op: types.cloud.GroupTreeCommitOp = "add"): types.cloud.GroupTreeCommitStatement {
     return signStatement({
         seq: 2, prevDigest: "12".repeat(32), op, groupId: groupId, treeVersion: 2, date: 1760000000000, keyVersion: 1, groupPubKey: groupPubKey, rosterVersion: 2,
-        rosterHash: "ab".repeat(32), treeHash: "cd".repeat(32), policyHash: "99".repeat(32), committer: "janek" as types.cloud.UserId,
+        rosterHash: "ab".repeat(32), treeHash: "cd".repeat(32), committer: "janek" as types.cloud.UserId,
         committerPubKey: userKeys("janek").pub58, committerSeat: 0,
         path: [{nodeIndex: 3, generation: 1, publicKey: groupPubKey as unknown as types.core.EccPubKey, subtreeHash: "ef".repeat(32)}],
-        addedUsers: ["nowy" as types.cloud.UserId], addedManagers: [], removed: [],
-        ...(op === "create" || op === "policy" ? {policy: {addMembers: "members", removeMembers: "managers", replaceMemberKeys: "managers", changeRoles: "nobody",
-            changeRules: "managers", changeVisibility: "managers", editPublicMeta: "managers", editPrivateMeta: "members"}} : {}),
+        added: ["nowy" as types.cloud.UserId], removed: [],
     });
 }
+
+const RULES: types.cloud.GroupRules = {addMembers: "members", removeMembers: "managers", replaceMemberKeys: "managers", changeRoles: "nobody",
+    changeRules: "managers", changeVisibility: "managers", editPublicMeta: "managers", editPrivateMeta: "members"};
 
 function validator() {
     return new ContextApiValidator(new TypesValidator());
@@ -58,6 +59,7 @@ function validGroupCreate(): contextApi.GroupCreateModel {
         keyId: keyId,
         tree: buildTree(["janek"], 1),
         commit: validStatement("create"),
+        policy: RULES,
     };
 }
 
@@ -73,13 +75,13 @@ it("ContextApiValidator.groupCreate requires a resourceId, which the first state
     expect(result.success).toBe(false);
 });
 
-it("groupCreate and groupUpdatePolicy refuse a statement without its policy", () => {
-    const create = validGroupCreate();
-    delete create.commit.policy;
-    expect(Utils.try(() => validator().validate("groupCreate", create)).success).toBe(false);
-    const commit = validStatement("policy");
-    delete commit.policy;
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit, expectedKeyVersion: 1, expectedRosterVersion: 2})).success).toBe(false);
+it("groupCreate takes its rules beside the statement, or none", () => {
+    const create: Partial<contextApi.GroupCreateModel> = validGroupCreate();
+    delete create.policy;
+    expect(Utils.try(() => validator().validate("groupCreate", create)).success).toBe(true);
+    // The statement carries no rules: nothing of them is signed.
+    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), commit: {...validStatement("create"), policy: RULES}})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), commit: {...validStatement("create"), policyHash: "99".repeat(32)}})).success).toBe(false);
 });
 
 it("SECURITY: every rules object the shared vectors call invalid is refused", () => {
@@ -87,33 +89,31 @@ it("SECURITY: every rules object the shared vectors call invalid is refused", ()
     const {invalidRules} = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../..", "src/test/fixtures/keytree-vectors.json"), "utf8")) as {invalidRules: unknown[]};
     assert.strictEqual(invalidRules.length, 10);
     for (const policy of invalidRules) {
-        const commit = {...validStatement("policy"), policy} as types.cloud.GroupTreeCommitStatement;
-        assert.strictEqual(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit, expectedKeyVersion: 1, expectedRosterVersion: 2})).success, false, JSON.stringify(policy));
+        assert.strictEqual(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success, false, JSON.stringify(policy));
+        assert.strictEqual(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success, false, JSON.stringify(policy));
     }
 });
 
 it("SECURITY: group rules are closed: a missing, unknown or out-of-range rule is refused", () => {
-    const rules = validStatement("policy").policy!;
-    const partial: Partial<types.cloud.GroupRules> = {...rules};
+    const partial: Partial<types.cloud.GroupRules> = {...RULES};
     delete partial.changeVisibility;
     const bad: unknown[] = [
         partial,
-        {...rules, history: "shared"},
-        {...rules, trimHistory: "managers"},
-        {...rules, update: "manager"},
-        {...rules, addMembers: "manager"},
-        {...rules, removeMembers: "all"},
-        {...rules, editPublicMeta: "managers,members"},
-        {...rules, manage: "managers"},
-        {...rules, changeRoles: null},
+        {...RULES, history: "shared"},
+        {...RULES, trimHistory: "managers"},
+        {...RULES, update: "manager"},
+        {...RULES, addMembers: "manager"},
+        {...RULES, removeMembers: "all"},
+        {...RULES, editPublicMeta: "managers,members"},
+        {...RULES, manage: "managers"},
+        {...RULES, changeRoles: null},
         {},
     ];
     for (const policy of bad) {
-        const commit = {...validStatement("policy"), policy} as types.cloud.GroupTreeCommitStatement;
-        expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit, expectedKeyVersion: 1, expectedRosterVersion: 2})).success).toBe(false);
-        expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), commit: {...validStatement("create"), policy}})).success).toBe(false);
+        expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success).toBe(false);
+        expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success).toBe(false);
     }
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit: validStatement("policy"), expectedKeyVersion: 1, expectedRosterVersion: 2})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: RULES})).success).toBe(true);
 });
 
 it("ContextApiValidator.groupCreate accepts the data a group of sixteen thousand needs", () => {
@@ -210,22 +210,17 @@ it("ContextApiValidator.groupUpdatePrivateMeta valid", () => {
 });
 
 it("ContextApiValidator.groupUpdatePolicy valid", () => {
-    const model: contextApi.GroupUpdatePolicyModel = {id: groupId, commit: validStatement("policy"), expectedKeyVersion: 1, expectedRosterVersion: 2};
+    const model: contextApi.GroupUpdatePolicyModel = {id: groupId, policy: RULES};
     const result = Utils.try(() => validator().validate("groupUpdatePolicy", model));
     expect(result.success).toBe(true);
 });
 
-it("SECURITY: groupUpdatePolicy without a statement, the old {id, policy} shape, is refused", () => {
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: {}})).success).toBe(false);
-    const model = {id: groupId, commit: validStatement("policy"), expectedKeyVersion: 1, expectedRosterVersion: 2, policy: {}};
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", model)).success).toBe(false);
-});
-
-it("a statement's policy is shaped like a container policy, and its policyHash is a hash", () => {
-    const badPolicy = {...validStatement("policy"), policy: {update: 5}};
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit: badPolicy, expectedKeyVersion: 1, expectedRosterVersion: 2})).success).toBe(false);
-    const badHash = {...validStatement("policy"), policyHash: "XY"};
-    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, commit: badHash, expectedKeyVersion: 1, expectedRosterVersion: 2})).success).toBe(false);
+it("groupUpdatePolicy and groupSetRoles carry no statement: roles and rules are not signed", () => {
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: RULES, commit: validStatement()})).success).toBe(false);
+    const roles = {id: groupId, changes: [{userId: "janek", role: "manager"}]};
+    expect(Utils.try(() => validator().validate("groupSetRoles", roles)).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupSetRoles", {...roles, commit: validStatement()})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupSetRoles", {...roles, changes: []})).success).toBe(false);
 });
 
 // These are the load-bearing rejections: each one is why the per-plane ACL entry bounds what a call can *do*
@@ -246,24 +241,12 @@ it("a metadata update structurally cannot carry the other plane, or the policy",
 });
 
 it("groupUpdatePolicy carries no envelope and no metadata version", () => {
-    // A policy commit writes neither plane: nothing to write under a key and no metadata counter to compare.
-    for (const field of ["data", "keyId", "version"]) {
-        const model = {id: groupId, commit: validStatement("policy"), expectedKeyVersion: 1, expectedRosterVersion: 2, [field]: "x"};
+    // A rules change writes neither plane: nothing to write under a key and no metadata counter to compare.
+    for (const field of ["data", "keyId", "version", "expectedKeyVersion"]) {
+        const model = {id: groupId, policy: RULES, [field]: "x"};
         const result = Utils.try(() => validator().validate("groupUpdatePolicy", model));
         expect(result.success).toBe(false);
     }
-});
-
-it("groupUpdatePolicy requires its statement and both CAS counters", () => {
-    for (const field of ["commit", "expectedKeyVersion", "expectedRosterVersion"]) {
-        const model: Record<string, unknown> = {id: groupId, commit: validStatement("policy"), expectedKeyVersion: 1, expectedRosterVersion: 2};
-        delete model[field];
-        expect(Utils.try(() => validator().validate("groupUpdatePolicy", model)).success).toBe(false);
-    }
-});
-
-it("groupCreate takes no policy beside its statement", () => {
-    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy: {}})).success).toBe(false);
 });
 
 it("a metadata update cannot omit its version or its keyId", () => {

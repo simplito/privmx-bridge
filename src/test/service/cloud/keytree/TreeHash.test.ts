@@ -79,9 +79,11 @@ describe("TreeHash vectors", () => {
         assert.deepStrictEqual(TreeHash.copathHashes(TREE_B, 0, TreeHash.childHashes(TREE_B)), TreeHash.copathHashes(TREE_B, 0), "read off the precomputed hashes");
     });
     
-    it("roster hash: deduplicated, sorted by UTF-8 bytes", () => {
-        assert.strictEqual(TreeHash.rosterHash(ROSTER_USERS, ROSTER_MANAGERS).toString("hex"), "26b780f567966ff49d9686e9dab347410f825ecf6ece2da2940e510da5ece283");
-        assert.strictEqual(TreeHash.rosterHash([], []).toString("hex"), "86577670052b783c9e991a4dc28658d185d160762025a563e0e88e6ac02a9618");
+    it("roster hash: the members whatever their role, deduplicated, sorted by UTF-8 bytes", () => {
+        // Computed by the endpoint's `reference.py` (v2), not by this code.
+        assert.strictEqual(TreeHash.rosterHash([...ROSTER_USERS, ...ROSTER_MANAGERS]).toString("hex"), "a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df83");
+        assert.strictEqual(TreeHash.rosterHash([...ROSTER_MANAGERS, ...ROSTER_USERS].reverse()).toString("hex"), "a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df83");
+        assert.strictEqual(TreeHash.rosterHash([]).toString("hex"), "00baa0a24974db216a1cc03945fd90d93d0806b8327d8f36900a81313f45fc68");
         // The order matters in exactly the case the bytewise rule exists for.
         assert.deepStrictEqual(TreeHash.sortedUnique(["\u{1F600}", "～"]), ["～", "\u{1F600}"]);
         assert.deepStrictEqual(["\u{1F600}", "～"].sort(), ["\u{1F600}", "～"], "what Array.sort would have done");
@@ -113,37 +115,35 @@ const STATEMENT: Omit<types.cloud.GroupTreeCommitStatement, "signature"> = {
     keyVersion: 4,
     groupPubKey: "8Pnx" as types.cloud.GroupPubKey,
     rosterVersion: 9,
-    rosterHash: TreeHash.rosterHash(ROSTER_USERS, ROSTER_MANAGERS).toString("hex"),
+    rosterHash: TreeHash.rosterHash([...ROSTER_USERS, ...ROSTER_MANAGERS]).toString("hex"),
     treeHash: TreeHash.treeHash(TREE_A).toString("hex"),
-    policyHash: "44".repeat(32),
     committer: "alice" as types.cloud.UserId,
     committerPubKey: PK,
     committerSeat: 0,
     path: [{nodeIndex: 31, generation: 2, publicKey: PK, subtreeHash: "11".repeat(32)}, {nodeIndex: 63, generation: 6, publicKey: PK2, subtreeHash: "22".repeat(32)}],
-    addedUsers: [],
-    addedManagers: [],
+    added: [],
     removed: ["bob", "carl"] as types.cloud.UserId[],
 };
 
 describe("CommitStatement signed bytes", () => {
     it("matches the vector byte for byte", () => {
         const bytes = CommitStatement.signedBytes(STATEMENT);
-        assert.strictEqual(bytes.length, 488);
+        assert.strictEqual(bytes.length, 455);
         assert.strictEqual(bytes.toString("hex"), [
-            "706d782d747265652d636f6d6d697400000000056772702d31000000020000000000000007000000203333333333333333333333",
-            "3333333333333333333333333333333333333333330300000199c82cc00000000000000000040000000438506e78000000000000",
-            "000926b780f567966ff49d9686e9dab347410f825ecf6ece2da2940e510da5ece2839ccf0a6b8e97cb66f4d6d5e9553f93f4c836",
-            "1acff447b97e4701b98f1e141b3d" + "44".repeat(32) + "00000005616c69636500000032356a4556766a4554793652316e706e72316d354c386f663868",
-            "675a666866546a784d793271516667426d7336647a7976575400000000000000020000001f0000000200000032356a4556766a45",
-            "54793652316e706e72316d354c386f663868675a666866546a784d793271516667426d7336647a79765754111111111111111111",
-            "11111111111111111111111111111111111111111111110000003f000000060000003236654c4272506534457347656744557234",
-            "724d5134524c71666a6a39416862716d706147453358456a65735632584857637522222222222222222222222222222222222222",
-            "2222222222222222222222222200000000000000000000000200000003626f62000000046361726c",
+            "706d782d747265652d636f6d6d69742d763200000000056772702d31000000020000000000000007000000203333333333333333",
+            "3333333333333333333333333333333333333333333333330300000199c82cc00000000000000000040000000438506e78000000",
+            "0000000009a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df839ccf0a6b8e97cb66f4d6d5e9553f93",
+            "f4c8361acff447b97e4701b98f1e141b3d00000005616c69636500000032356a4556766a4554793652316e706e72316d354c386f",
+            "663868675a666866546a784d793271516667426d7336647a7976575400000000000000020000001f0000000200000032356a4556",
+            "766a4554793652316e706e72316d354c386f663868675a666866546a784d793271516667426d7336647a79765754111111111111",
+            "11111111111111111111111111111111111111111111111111110000003f000000060000003236654c4272506534457347656744",
+            "557234724d5134524c71666a6a39416862716d706147453358456a65735632584857637522222222222222222222222222222222",
+            "22222222222222222222222222222222000000000000000200000003626f62000000046361726c",
         ].join(""));
-        assert.strictEqual(Crypto.sha256(bytes).toString("hex"), "32c6eca6e7b91eabbea0d42cc4aa105a87d4fb934539aadcbf982c5edd4125fb");
+        assert.strictEqual(Crypto.sha256(bytes).toString("hex"), "6fae4b80594a9f70d7fceb903fe0f68a50e7164b4061906bc67eb5f2b36cf7f4");
     });
     
     it("op codes", () => {
-        assert.deepStrictEqual(CommitStatement.OP_CODES, {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, policy: 6, roles: 7, reseat: 8});
+        assert.deepStrictEqual(CommitStatement.OP_CODES, {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, reseat: 8});
     });
 });

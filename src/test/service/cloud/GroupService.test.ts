@@ -29,14 +29,14 @@ import { DateUtils } from "../../../utils/DateUtils";
 import { AppException } from "../../../api/AppException";
 import { CloudAclChecker } from "../../../service/cloud/CloudAclChecker";
 import { PolicyService } from "../../../service/cloud/PolicyService";
-import { CloudUser } from "../../../CommonTypes";
+import { CloudUser, PlainUser } from "../../../CommonTypes";
 import { CloudAccessValidator } from "../../../service/cloud/CloudAccessValidator";
 import { ActiveUsersMap } from "../../../cluster/master/ipcServices/ActiveUsers";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { Config } from "../../../cluster/common/ConfigUtils";
 import { TypesValidator } from "../../../api/TypesValidator";
 import { TreeMath } from "../../../service/cloud/keytree/TreeMath";
-import { buildTree, creationStatement, policyStatement, rolesCommitAgainst, rotationGrantEdge, rotationStatement, rungsFor, signStatement, userKeys } from "../../testUtils/TreeFixtures";
+import { buildTree, creationStatement, rotationGrantEdge, rotationStatement, rungsFor, signStatement, userKeys } from "../../testUtils/TreeFixtures";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 // Signing and verification are the endpoint's, committed inside the opaque `data`. These tests exercise the
@@ -105,38 +105,19 @@ const carolUser: db.context.ContextUser = {
 };
 // Every group is tree-backed, so even the plumbing fixture carries one.
 const tree = buildTree([janek, alice], 1);
-/** What an honest client submits to rotate the grant key at `newKeyVersion`, on a group created with `policy`. */
-function rotation(newKeyVersion: number, committer = "janek", policy: types.cloud.GroupRules = CommitStatement.DEFAULT_RULES) {
+/** What an honest client submits to rotate the grant key at `newKeyVersion`. */
+function rotation(newKeyVersion: number, committer = "janek") {
     return {
         grantEdge: rotationGrantEdge(tree, newKeyVersion),
         rungs: rungsFor(newKeyVersion, 1),
-        commit: rotationStatement(tree, 2, newKeyVersion, committer, {groupId, groupPubKey, rosterVersion: 2, users: [janek, alice], managers: [janek], previous: creationWith(policy)}),
+        commit: rotationStatement(tree, 2, newKeyVersion, committer, {groupId, groupPubKey, rosterVersion: 2, users: [janek, alice], managers: [janek], previous: creation}),
     };
 }
 
-const creations = new Map<string, types.cloud.GroupTreeCommitStatement>();
-/** The creation statement janek signs for `tree` with the roster this file creates and the group policy `policy`. */
-function creationWith(policy: types.cloud.GroupRules) {
-    const key = JSON.stringify(policy);
-    if (!creations.has(key)) {
-        creations.set(key, creationStatement(tree, "janek", {groupId: resourceId, groupPubKey, users: [janek, alice], managers: [janek], policy}));
-    }
-    return creations.get(key)!;
-}
-const creation = creationWith(CommitStatement.DEFAULT_RULES);
+/** The creation statement janek signs for `tree` with the roster this file creates; the rules are not in it. */
+const creation = creationStatement(tree, "janek", {groupId: resourceId, groupPubKey, users: [janek, alice], managers: [janek]});
 /** The default rules with `changes` over them. */
 const rules = (changes: Partial<types.cloud.GroupRules>): types.cloud.GroupRules => ({...CommitStatement.DEFAULT_RULES, ...changes});
-
-/** The policy commit `committer` signs to set `next` on a group created with `policy`. */
-function policyChange(next: types.cloud.GroupRules, committer = "janek", policy: types.cloud.GroupRules = CommitStatement.DEFAULT_RULES) {
-    return {
-        id: groupId,
-        commit: policyStatement(tree, 2, 1, committer, next, {groupId, groupPubKey, rosterVersion: 1, users: [janek, alice], managers: [janek],
-            previous: creationWith(policy), creator: "janek"}),
-        expectedKeyVersion: 1,
-        expectedRosterVersion: 1,
-    };
-}
 
 const group: db.group.Group = {
     id: groupId,
@@ -203,11 +184,12 @@ function createGroupService(groupReferenced = false, contextPolicy: types.contex
     
     const served = groupPolicy === CommitStatement.DEFAULT_RULES ? group : {...group, policy: groupPolicy};
     mock(groupRepository, "get", async (id) => id === groupId ? served : null);
-    mock(groupRepository.state, "getTreeCommitsAt", (async (_id: types.group.GroupId, seqs: number[]) => seqs.includes(1) ? [creationWith(groupPolicy)] : []) as never);
+    mock(groupRepository.state, "getTreeCommitsAt", (async (_id: types.group.GroupId, seqs: number[]) => seqs.includes(1) ? [creation] : []) as never);
     mock(groupRepository, "createGroup", async () => group);
     mock(groupRepository, "updatePublicMeta", async () => group);
     mock(groupRepository, "updatePrivateMeta", async () => group);
-    mock(groupRepository, "updatePolicyWithStatement", async () => group);
+    mock(groupRepository, "setRules", (async (old: db.group.Group, policy: types.cloud.GroupRules) => ({...old, policy})) as never);
+    mock(groupRepository, "setRoles", (async (old: db.group.Group, users: types.cloud.UserId[], managers: types.cloud.UserId[]) => ({...old, users, managers})) as never);
     mock(groupRepository, "deleteGroup", async () => {});
     mock(groupRepository, "getPage", async () => ({list: [group], count: 1}));
     // Phase 2 (epochs/CAS): default mocks — success path.
@@ -236,6 +218,10 @@ function createGroupService(groupReferenced = false, contextPolicy: types.contex
         return {user, context};
     });
     mock(cloudAccessValidator, "checkIfCanExecuteInContext", async (executor, ctx, onCloudUser) => {
+        if (executor.type === "plain") {
+            // The application's backend: its solution is checked, the group's rules are not asked.
+            return usedContext;
+        }
         if (executor.type !== "cloud") {
             throw new Error(`Unsupported executor type=${executor.type}`);
         }
@@ -259,7 +245,7 @@ it("Should create group", async () => {
 it("SECURITY: creating a group visible to the context takes the changeVisibility rule it is created with, and the context's veto", async () => {
     const create = (service: ReturnType<typeof createGroupService>, policy: types.cloud.GroupRules) =>
         service.groupService.createGroup(janekCloudUser, resourceId, contextId, undefined, groupPubKey, [janek, alice], [janek], data, data, data, keyId, policy,
-            tree, creationWith(policy), undefined, "context");
+            tree, creation, undefined, "context");
     const closed = createGroupService();
     await expectRefusal("ACCESS_DENIED", () => create(closed, rules({changeVisibility: "nobody"})));
     hasNoCalls(closed.groupRepository.createGroup);
@@ -276,7 +262,7 @@ it("SECURITY: creating a group visible to the context takes the changeVisibility
         // The same caller creates a group visible to its members only.
         mock(denied.groupRepository, "createGroup", async () => ({...group}));
         await denied.groupService.createGroup(janekCloudUser, resourceId, contextId, undefined, groupPubKey, [janek, alice], [janek], data, data, data, keyId,
-            CommitStatement.DEFAULT_RULES, tree, creationWith(CommitStatement.DEFAULT_RULES));
+            CommitStatement.DEFAULT_RULES, tree, creation);
         hasOneCall(denied.groupRepository.createGroup);
     }
     finally {
@@ -432,8 +418,8 @@ it("a metadata update must use the current epoch's key", async () => {
 
 it("Should update the policy without touching either metadata plane", async () => {
     const {groupService, groupRepository, groupNotificationService} = createGroupService();
-    await groupService.updatePolicy(janekCloudUser, policyChange(rules({addMembers: "members"})));
-    hasOneCall(groupRepository.updatePolicyWithStatement);
+    await groupService.updatePolicy(janekCloudUser, groupId, rules({addMembers: "members"}));
+    hasOneCall(groupRepository.setRules);
     hasNoCalls(groupRepository.updatePublicMeta);
     hasNoCalls(groupRepository.updatePrivateMeta);
     hasOneCall(groupNotificationService.sendUpdatedGroup);
@@ -492,15 +478,15 @@ it("a metadata write touches its own plane only, never the roster and never the 
     hasNoCalls(groupRepository.casRotate);
 });
 
-it("a policy write rotates nothing either, but moves treeCommitSeq", async () => {
+it("a policy write rotates nothing and signs nothing: rules are the bridge's state", async () => {
     const {groupService, groupRepository} = createGroupService();
-    await groupService.updatePolicy(janekCloudUser, policyChange(CommitStatement.DEFAULT_RULES));
+    await groupService.updatePolicy(janekCloudUser, groupId, rules({addMembers: "members"}));
     hasNoCalls(groupRepository.casRotate);
     hasNoCalls(groupRepository.generateNewGroupKey);
-    const [oldGroup, , stored, statement] = groupRepository.updatePolicyWithStatement.mock.calls[0];
+    const [oldGroup, stored, modifier] = groupRepository.setRules.mock.calls[0];
     assert.strictEqual(oldGroup.keyVersion, 1);
-    assert.deepStrictEqual(stored, CommitStatement.DEFAULT_RULES);
-    assert.strictEqual(statement.seq, 2, "the statement the repository CASes treeCommitSeq onto");
+    assert.deepStrictEqual(stored, rules({addMembers: "members"}));
+    assert.strictEqual(modifier, janek);
 });
 
 it("Should generate a new group key (rotation without membership change)", async () => {
@@ -648,7 +634,7 @@ it("rejects a metadata write from a non-manager by default (context ACL alone is
     hasNoCalls(privateSide.groupRepository.updatePrivateMeta);
 });
 
-it("SECURITY: each metadata plane follows its own signed rule; a context's cannot widen either", async () => {
+it("SECURITY: each metadata plane follows its own rule; a context's cannot widen either", async () => {
     const publicOnly = rules({editPublicMeta: "members"});
     const publicSide = createGroupService(false, {}, publicOnly);
     await publicSide.groupService.updatePublicMeta(aliceCloudUser, publicMetaModel(1));
@@ -677,7 +663,7 @@ it("SECURITY: nobody means nobody, managers included", async () => {
 });
 
 it("the context policy still denies (deny-only veto)", async () => {
-    // The group's signed rule lets every member write; the operator's context narrows it back to managers.
+    // The group's rule lets every member write; the operator's context narrows it back to managers.
     const vetoed = createGroupService(false, {group: {update: "manager"}}, rules({editPublicMeta: "members", editPrivateMeta: "members"}));
     await expectRefusal("ACCESS_DENIED", () => vetoed.groupService.updatePublicMeta(aliceCloudUser, publicMetaModel(1)));
     await expectRefusal("ACCESS_DENIED", () => vetoed.groupService.updatePrivateMeta(aliceCloudUser, privateMetaModel(5)));
@@ -687,25 +673,37 @@ it("the context policy still denies (deny-only veto)", async () => {
         {id: groupId, groupPubKey, data, keyId, ...rotation(2, "alice"), expectedKeyVersion: 1, expectedRosterVersion: 1}));
     hasNoCalls(rotate.groupRepository.generateNewGroupKey);
     const rulesVeto = createGroupService(false, {group: {updatePolicy: "none"}});
-    await expectRefusal("ACCESS_DENIED", () => rulesVeto.groupService.updatePolicy(janekCloudUser, policyChange(CommitStatement.DEFAULT_RULES)));
-    hasNoCalls(rulesVeto.groupRepository.updatePolicyWithStatement);
+    await expectRefusal("ACCESS_DENIED", () => rulesVeto.groupService.updatePolicy(janekCloudUser, groupId, CommitStatement.DEFAULT_RULES));
+    hasNoCalls(rulesVeto.groupRepository.setRules);
 });
 
-it("SECURITY: updatePolicy follows the group's signed changeRules rule, not a context's nor another rule", async () => {
+it("SECURITY: updatePolicy follows the group's changeRules rule, not a context's nor another rule", async () => {
     const widened = createGroupService(false, {group: {updatePolicy: "user", update: "all"}});
-    await expectRefusal("ACCESS_DENIED", () => widened.groupService.updatePolicy(aliceCloudUser, policyChange(CommitStatement.DEFAULT_RULES, "alice")));
-    hasNoCalls(widened.groupRepository.updatePolicyWithStatement);
+    await expectRefusal("ACCESS_DENIED", () => widened.groupService.updatePolicy(aliceCloudUser, groupId, CommitStatement.DEFAULT_RULES));
+    hasNoCalls(widened.groupRepository.setRules);
     const others = rules({addMembers: "members", removeMembers: "members", changeRoles: "members", editPublicMeta: "members"});
     const otherRules = createGroupService(false, {}, others);
-    await expectRefusal("ACCESS_DENIED", () => otherRules.groupService.updatePolicy(aliceCloudUser, policyChange(others, "alice", others)));
-    hasNoCalls(otherRules.groupRepository.updatePolicyWithStatement);
+    await expectRefusal("ACCESS_DENIED", () => otherRules.groupService.updatePolicy(aliceCloudUser, groupId, others));
+    hasNoCalls(otherRules.groupRepository.setRules);
     const open = rules({changeRules: "members"});
-    const signed = createGroupService(false, {}, open);
-    await signed.groupService.updatePolicy(aliceCloudUser, policyChange(open, "alice", open));
-    hasOneCall(signed.groupRepository.updatePolicyWithStatement);
+    const allowed = createGroupService(false, {}, open);
+    await allowed.groupService.updatePolicy(aliceCloudUser, groupId, open);
+    hasOneCall(allowed.groupRepository.setRules);
 });
 
-it("SECURITY: setVisibility follows the group's signed changeVisibility rule", async () => {
+it("SECURITY: the application's backend sets rules and roles whatever the group's rules say", async () => {
+    const backend: PlainUser = {type: "plain", solutions: [solutionId]};
+    const closed = createGroupService(false, {group: {updatePolicy: "none"}}, rules({changeRules: "nobody", changeRoles: "nobody"}));
+    await closed.groupService.updatePolicy(backend, groupId, CommitStatement.DEFAULT_RULES);
+    assert.strictEqual(closed.groupRepository.setRules.mock.calls[0][2], undefined, "no user of the context modified it");
+    await closed.groupService.setRoles(backend, groupId, [{userId: alice, role: "manager"}]);
+    const [, users, managers] = closed.groupRepository.setRoles.mock.calls[0];
+    assert.deepStrictEqual([users, managers], [[janek], [janek, alice]]);
+    // A group that has managers still keeps one.
+    await expectRefusal("GROUP_LAST_MANAGER", () => closed.groupService.setRoles(backend, groupId, [{userId: janek, role: "user"}]));
+});
+
+it("SECURITY: setVisibility follows the group's changeVisibility rule", async () => {
     const closed = createGroupService(false, {}, rules({changeVisibility: "nobody"}));
     mock(closed.groupRepository, "setVisibility", async () => true);
     await expectRefusal("ACCESS_DENIED", () => closed.groupService.setVisibility(janekCloudUser, groupId, "context"));
@@ -720,7 +718,8 @@ it("SECURITY: setVisibility follows the group's signed changeVisibility rule", a
 });
 
 it("SECURITY: setVisibility writes only on the statement chain it checked the rules against", async () => {
-    // A rules or roles commit landing between the check and the write moves treeCommitSeq: the write misses.
+    // A commit landing between the check and the write moves treeCommitSeq: the write misses. (A rules or roles
+    // change is a write conflict of the transaction instead.)
     const raced = createGroupService(false, {}, rules({changeVisibility: "members"}));
     mock(raced.groupRepository, "setVisibility", async () => false);
     await expectRefusal("ROTATED_ALREADY", () => raced.groupService.setVisibility(aliceCloudUser, groupId, "context"));
@@ -729,64 +728,51 @@ it("SECURITY: setVisibility writes only on the statement chain it checked the ru
     hasNoCalls(raced.groupNotificationService.sendUpdatedGroup);
 });
 
-/** The `groupSetRoles` request `committer` signs on a group created with `policy`: `toUsers` become users, `toManagers` managers. */
-function rolesChange(committer: string, toUsers: types.cloud.UserId[], toManagers: types.cloud.UserId[], policy = CommitStatement.DEFAULT_RULES) {
-    const served = {id: groupId, numLeaves: tree.numLeaves, leafAssignment: tree.leafAssignment, treeNodes: tree.nodes, treeEdges: tree.edges,
-        keyVersion: 1, groupPubKey, rosterVersion: 1, users: [janek, alice], managers: [janek], treeCommit: creationWith(policy)};
-    return {
-        id: groupId, keyId, data, expectedKeyVersion: 1, expectedRosterVersion: 1,
-        changes: [...toUsers.map(userId => ({userId, role: "user" as const})), ...toManagers.map(userId => ({userId, role: "manager" as const}))],
-        commit: rolesCommitAgainst(served, committer, toUsers, toManagers),
-    };
+/** The `groupSetRoles` changes: `toUsers` become users, `toManagers` managers. */
+function rolesChange(toUsers: types.cloud.UserId[], toManagers: types.cloud.UserId[]) {
+    return [...toUsers.map(userId => ({userId, role: "user" as const})), ...toManagers.map(userId => ({userId, role: "manager" as const}))];
 }
 
 describe("setRoles", () => {
-    const service = (contextPolicy: types.context.ContextPolicy = {}, policy = CommitStatement.DEFAULT_RULES) => {
-        const created = createGroupService(false, contextPolicy, policy);
-        mock(created.groupRepository, "setRolesWithStatement", async () => group);
-        return created;
-    };
+    const service = (contextPolicy: types.context.ContextPolicy = {}, policy = CommitStatement.DEFAULT_RULES) => createGroupService(false, contextPolicy, policy);
     
     it("SECURITY: follows the group's changeRoles rule", async () => {
         const closed = service();
-        await expectRefusal("ACCESS_DENIED", () => closed.groupService.setRoles(aliceCloudUser, rolesChange("alice", [], [alice])));
-        hasNoCalls(closed.groupRepository.setRolesWithStatement);
-        const open = rules({changeRoles: "members"});
-        const allowed = service({}, open);
-        await allowed.groupService.setRoles(aliceCloudUser, rolesChange("alice", [], [alice], open));
-        hasOneCall(allowed.groupRepository.setRolesWithStatement);
+        await expectRefusal("ACCESS_DENIED", () => closed.groupService.setRoles(aliceCloudUser, groupId, rolesChange([], [alice])));
+        hasNoCalls(closed.groupRepository.setRoles);
+        const allowed = service({}, rules({changeRoles: "members"}));
+        await allowed.groupService.setRoles(aliceCloudUser, groupId, rolesChange([], [alice]));
+        hasOneCall(allowed.groupRepository.setRoles);
     });
     
     it("SECURITY: the context's updatePolicy vetoes it", async () => {
         const vetoed = service({group: {updatePolicy: "none"}});
-        await expectRefusal("ACCESS_DENIED", () => vetoed.groupService.setRoles(janekCloudUser, rolesChange("janek", [], [alice])));
-        hasNoCalls(vetoed.groupRepository.setRolesWithStatement);
+        await expectRefusal("ACCESS_DENIED", () => vetoed.groupService.setRoles(janekCloudUser, groupId, rolesChange([], [alice])));
+        hasNoCalls(vetoed.groupRepository.setRoles);
     });
     
     it("SECURITY: does not demote the last manager", async () => {
         const {groupService, groupRepository} = service();
-        await expectRefusal("GROUP_LAST_MANAGER", () => groupService.setRoles(janekCloudUser, rolesChange("janek", [janek], [])));
-        hasNoCalls(groupRepository.setRolesWithStatement);
+        await expectRefusal("GROUP_LAST_MANAGER", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([janek], [])));
+        hasNoCalls(groupRepository.setRoles);
     });
     
-    it("refuses a change that changes nothing: it would move the roster version for nothing", async () => {
+    it("refuses a change that changes nothing, a non-member and a member named twice", async () => {
         const {groupService, groupRepository} = service();
-        await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, rolesChange("janek", [alice], [])));
-        hasNoCalls(groupRepository.setRolesWithStatement);
+        await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([alice], [])));
+        await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([], [carol])));
+        await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([alice], [alice])));
+        hasNoCalls(groupRepository.setRoles);
     });
     
-    it("takes no new content key: no epoch moves", async () => {
-        const {groupService, groupRepository} = service();
-        await expectRefusal("GROUP_META_KEY_MISMATCH", () => groupService.setRoles(janekCloudUser, {...rolesChange("janek", [], [alice]), keyId: "OtherKeyId" as types.core.KeyId}));
-        hasNoCalls(groupRepository.setRolesWithStatement);
-    });
-    
-    it("promotes a member under a statement listing it in addedManagers", async () => {
+    it("promotes a member, and moves no counter and signs nothing", async () => {
         const {groupService, groupRepository, groupNotificationService} = service();
-        await groupService.setRoles(janekCloudUser, rolesChange("janek", [], [alice]));
-        const [{users, managers}] = groupRepository.setRolesWithStatement.mock.calls[0] as [{users: string[], managers: string[]}];
-        assert.deepStrictEqual([users, managers], [[janek], [janek, alice]]);
-        hasOneCall(groupNotificationService.sendUpdatedGroup);
+        const result = await groupService.setRoles(janekCloudUser, groupId, rolesChange([], [alice]));
+        const [, users, managers, modifier] = groupRepository.setRoles.mock.calls[0];
+        assert.deepStrictEqual([users, managers, modifier], [[janek], [janek, alice], janek]);
+        assert.deepStrictEqual([result.rosterVersion, result.keyVersion, result.treeCommitSeq], [1, 1, 1]);
+        hasNoCalls(groupRepository.casRotate);
+        assert.strictEqual(groupNotificationService.sendUpdatedGroup.mock.calls[0][2], "rolesChanged");
     });
 });
 
@@ -801,10 +787,10 @@ it("SECURITY: a rotation refused by the hourly budget hands back the burst unit 
     hasNoCalls(groupRepository.generateNewGroupKey);
 });
 
-it("a context that forbids overwriting its policy no longer has a say over a group's signed rules", async () => {
+it("a context that forbids overwriting its policy no longer has a say over a group's rules", async () => {
     const policySide = createGroupService(false, {group: {canOverwriteContextPolicy: "no"}});
-    await policySide.groupService.updatePolicy(janekCloudUser, policyChange(CommitStatement.DEFAULT_RULES));
-    hasOneCall(policySide.groupRepository.updatePolicyWithStatement);
+    await policySide.groupService.updatePolicy(janekCloudUser, groupId, CommitStatement.DEFAULT_RULES);
+    hasOneCall(policySide.groupRepository.setRules);
 });
 
 it("charges the rotation rate-limit budgets only after a successful rotation", async () => {

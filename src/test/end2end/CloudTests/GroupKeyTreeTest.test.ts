@@ -14,7 +14,7 @@ import * as assert from "assert";
 import { testData } from "../../datasets/testData";
 import * as types from "../../../types";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
-import { additionOf, buildTree, commitAgainst, creationStatement, PlanOp, policyCommitAgainst, registerUserKey, removalOf, rotationGrantEdge, rotationStatement, selfUpdateOf, ServedGroup, useRealNodeKeys } from "../../testUtils/TreeFixtures";
+import { additionOf, buildTree, commitAgainst, creationStatement, PlanOp, registerUserKey, removalOf, rotationGrantEdge, rotationStatement, selfUpdateOf, ServedGroup, useRealNodeKeys } from "../../testUtils/TreeFixtures";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 import { TreeMath } from "../../../service/cloud/keytree/TreeMath";
 import { LadderMath } from "../../../service/cloud/keytree/LadderMath";
@@ -171,25 +171,18 @@ export class GroupKeyTreeTests extends BaseTestSet {
     }
     
     @Test()
-    async shouldTakeAPolicyChangeAsASignedCommit() {
-        // A policy change is a commit: the chain moves, the stored policy is the one the statement carries and
-        // signs, and nothing else moves.
+    async shouldTakeAPolicyChangeAsBridgeState() {
+        // A rule grants no key: the rules are stored, and no statement, epoch or roster version moves.
         await this.addMembersToContext([alice, bob, carol]);
         await this.createTreeBackedGroup();
         const groupId = this.requireGroupId();
-        const served = (await this.apis.contextApi.groupGet({groupId, scope: "plan"})).group as unknown as ServedGroup;
-        const request = policyCommitAgainst(served, testData.userId, {...CommitStatement.DEFAULT_RULES, addMembers: "members"});
-        assert(await this.apis.contextApi.groupUpdatePolicy(request) === "OK", "groupUpdatePolicy did not return OK");
+        const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
+        assert(await this.apis.contextApi.groupUpdatePolicy({id: groupId, policy: rules}) === "OK", "groupUpdatePolicy did not return OK");
         const {group} = await this.apis.contextApi.groupGet({groupId});
-        assert(group.treeCommit?.seq === 2 && group.treeCommit.op === "policy", "the policy statement is the latest");
-        assert.deepStrictEqual(group.policy, {...CommitStatement.DEFAULT_RULES, addMembers: "members"}, "the stored rules are the ones it carries");
-        assert(group.treeCommit.policyHash === CommitStatement.rulesHash(group.policy, group.creator).toString("hex"), "and signs");
-        assert(group.keyVersion === 1 && group.rosterVersion === 1, "no epoch and no roster moved");
+        assert.deepStrictEqual(group.policy, rules, "the stored rules are the ones sent");
+        assert(group.treeCommit?.seq === 1 && group.keyVersion === 1 && group.rosterVersion === 1, "no statement, epoch or roster moved");
         const {commits} = await this.apis.contextApi.groupGetTreeCommits({groupId, fromSeq: 0});
-        assert.deepStrictEqual(commits.map(c => [c.seq, c.op]), [[1, "create"], [2, "policy"]]);
-        assert(commits[1].prevDigest === CommitStatement.digest(commits[0]), "chained to the creation");
-        // The same request again extends a head that is gone: a lost race, nothing stored.
-        await shouldThrowErrorWithCode2(() => this.apis.contextApi.groupUpdatePolicy(request), "ROTATED_ALREADY");
+        assert.deepStrictEqual(commits.map(c => [c.seq, c.op]), [[1, "create"]]);
     }
     
     @Test()

@@ -206,10 +206,10 @@ export interface GroupTreeSelfUpdateTransition {
 }
 
 /**
- * `roles` moves members between the two lists and nothing else (`addedUsers`: now a user, `addedManagers`: now a
- * manager). `reseat` is a removal that keeps its subjects seated and on the roster (`removed`: who was reseated).
+ * `reseat` is a removal that keeps its subjects seated and on the roster (`removed`: who was reseated). Roles and
+ * rules are not signed: they grant no key, so they are the bridge's state (`groupSetRoles`, `groupUpdatePolicy`).
  */
-export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"policy"|"roles"|"reseat";
+export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"reseat";
 
 /** One node a commit re-keyed, as the committer signed it. */
 export interface GroupTreeCommitPathEntry {
@@ -241,24 +241,20 @@ export interface GroupTreeCommitStatement {
     keyVersion: number;
     groupPubKey: GroupPubKey;
     rosterVersion: number;
-    /** Hex SHA-256 of the roster after the commit. */
+    /** Hex SHA-256 of the members after the commit (`TreeHash.rosterHash`): who, not in which role. */
     rosterHash: string;
     /** Hex SHA-256 of the tree after the commit. */
     treeHash: string;
-    /** Hex `CommitStatement.rulesHash` of the group's rules after the commit, and the creator. */
-    policyHash: string;
     committer: UserId;
     /** The committer's context public key when it signed — what the signature verifies against. */
     committerPubKey: UserPubKey;
     committerSeat: number;
     /** Every node the commit set, as submitted: off-path fills ascending, then the committer's path bottom-up. */
     path: GroupTreeCommitPathEntry[];
-    addedUsers: UserId[];
-    addedManagers: UserId[];
+    /** Who an `add` seated, sorted. */
+    added: UserId[];
+    /** Who a `remove` removed or a `reseat` reseated, sorted. */
     removed: UserId[];
-    /** The group's rules after the commit, present exactly on `create` and `policy`. Not signed itself: bound by
-     *  `policyHash`, which covers every one of them. */
-    policy?: GroupRules;
     /** Base64 compact ECDSA (65 bytes) over SHA-256 of the signed bytes. */
     signature: types.core.EccSignature;
 }
@@ -456,9 +452,8 @@ export interface ContextInnerPolicy {
 export type GroupRuleWho = "managers"|"members"|"nobody";
 
 /**
- * A group's own rules, signed into every commit statement (`CommitStatement.rulesHash`), one responsibility
- * each. All eight are always present: a client fills the default (`managers`) for any it does not set before
- * signing, and anything partial, unknown or outside these values is refused. An operation needs every rule whose
+ * A group's own rules, one responsibility each, kept and enforced by the bridge (not signed: no rule grants a key).
+ * All eight are always present: anything partial, unknown or outside these values is refused. An operation needs every rule whose
  * responsibility it touches, checked against the rules as they stand before it.
  *
  * Fixed besides them: any member re-keys its own path (`groupSelfUpdate`) and rotates the group key (rate-limited

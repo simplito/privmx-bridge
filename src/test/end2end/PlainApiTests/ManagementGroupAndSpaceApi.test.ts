@@ -153,7 +153,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
             privateMeta: "PRIV" as types.group.GroupData,
             keyId: "group-key-1" as types.core.KeyId,
             tree: tree,
-            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers, policy}),
+            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers}),
+            policy: policy,
         });
         return res.groupId;
     }

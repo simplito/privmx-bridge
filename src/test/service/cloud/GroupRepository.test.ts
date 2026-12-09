@@ -129,9 +129,9 @@ function createRepository(options: {casMiss?: boolean, rereads?: db.group.Group[
 function statement(seq: number, op: types.cloud.GroupTreeCommitOp = "remove"): types.cloud.GroupTreeCommitStatement {
     return {
         seq, prevDigest: "", op, groupId: groupId, treeVersion: 2, date: 0, keyVersion: EPOCH + 1, groupPubKey: nextGroupPubKey, rosterVersion: 6,
-        rosterHash: "00".repeat(32), treeHash: "00".repeat(32), policyHash: "00".repeat(32), committer: janek,
+        rosterHash: "00".repeat(32), treeHash: "00".repeat(32), committer: janek,
         committerPubKey: "pub" as types.cloud.UserPubKey, committerSeat: 0, path: [],
-        addedUsers: [], addedManagers: [], removed: [], signature: "sig" as types.core.EccSignature,
+        added: [], removed: [], signature: "sig" as types.core.EccSignature,
     };
 }
 
@@ -443,31 +443,30 @@ it("groupGet serves only the current epoch and the ones the metadata heads sit a
     assert.deepStrictEqual(fresh.state.getEpochKeysAt.mock.calls[0][1], [7]);
 });
 
-it("a policy commit stores the policy and its statement under the commit CAS, and moves no other counter", async () => {
-    // Appending to a plane would move a counter the client's envelope pins, and moving one without writing the
-    // entry that commits it would leave the group unreadable. So: neither. The statement chain moves.
+it("rules and roles are bridge state: they move no counter, write no statement and no entry", async () => {
+    // A rule or a role grants no key, so nothing signed or versioned moves; the caller's transaction is what keeps
+    // a concurrent commit from writing over them.
     const {repository, state, updates, replacements} = createRepository();
-    const result = await repository.updatePolicyWithStatement(group(), janek, {...CommitStatement.DEFAULT_RULES, addMembers: "members"}, statement(4, "policy"));
-    assert.ok(result);
+    const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
+    const ruled = await repository.setRules(group(), rules, janek);
+    assert.deepStrictEqual(ruled.policy, rules);
+    const roled = await repository.setRoles(group(), [janek], [], undefined);
+    assert.deepStrictEqual([roled.users, roled.managers], [[janek], []]);
     assert.strictEqual(replacements.length, 0);
-    assert.deepStrictEqual(Object.keys(updates[0].set).sort(), [
-        "lastModificationDate", "lastModifier", "policy", "treeCommitSeq",
+    assert.deepStrictEqual(updates.map(u => Object.keys(u.set).sort()), [
+        ["lastModificationDate", "lastModifier", "policy"],
+        // No modifier: the application's backend is no user of the context.
+        ["lastModificationDate", "managers", "users"],
     ]);
-    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5, treeCommitSeq: 3});
-    assert.strictEqual(result.publicMetaVersion, 7);
-    assert.strictEqual(result.privateMetaVersion, 11);
-    assert.strictEqual(result.treeCommitSeq, 4);
-    hasOneCall(state.insertTreeCommit);
+    assert.deepStrictEqual(updates.map(u => u.filter), [{_id: groupId}, {_id: groupId}]);
+    for (const result of [ruled, roled]) {
+        assert.deepStrictEqual([result.keyVersion, result.rosterVersion, result.treeCommitSeq, result.publicMetaVersion, result.privateMetaVersion],
+            [EPOCH, 5, 3, 7, 11]);
+    }
+    hasNoCalls(state.insertTreeCommit);
+    hasNoCalls(state.insertHistoryEntry);
     hasNoCalls(state.writePublicMetaEntry);
     hasNoCalls(state.writePrivateMetaEntry);
-    hasNoCalls(state.insertHistoryEntry);
-});
-
-it("a policy commit that loses the CAS stores nothing", async () => {
-    const {repository, state} = createRepository({casMiss: true});
-    const result = await repository.updatePolicyWithStatement(group(), janek, CommitStatement.DEFAULT_RULES, statement(4, "policy"));
-    assert.strictEqual(result, null, "the caller turns this into ROTATED_ALREADY");
-    hasNoCalls(state.insertTreeCommit);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

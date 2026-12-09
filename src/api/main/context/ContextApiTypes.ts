@@ -148,14 +148,14 @@ export interface GroupCreateModel {
     tree: types.cloud.GroupTreeState;
     /**
      * The group's first commit statement (seq 1), signed by the creator. Its `groupId` is this `resourceId` —
-     * the bridge assigns the group's id only once the statement is already signed.
-     *
-     * `commit.policy` carries the group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members`
-     * or `nobody` (clients default every rule to `managers`), signed by `policyHash` =
-     * `SHA-256("pmx-group-rules-v1\0" || lp(creator) || lp(addMembers) || lp(removeMembers) ||
-     * lp(replaceMemberKeys) || lp(changeRoles) || lp(changeRules) || lp(changeVisibility) || lp(editPublicMeta) ||
-     * lp(editPrivateMeta))`, `lp` a u32 big-endian length prefix. An
-     * operation needs every rule whose responsibility it touches, as the rules stand before it:
+     * the bridge assigns the group's id only once the statement is already signed. It binds the members, not their
+     * roles nor the rules: those are the bridge's.
+     */
+    commit: types.cloud.GroupTreeCommitStatement;
+    /**
+     * The group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members` or `nobody`; every rule
+     * `managers` when absent. Kept and enforced by the bridge, not signed. An operation needs every rule whose
+     * responsibility it touches, as the rules stand before it:
      *
      * - add a plain member: `addMembers`; add a manager: `addMembers` + `changeRoles`
      * - remove a plain member: `removeMembers`; a manager: `removeMembers` + `changeRoles`; yourself: refused,
@@ -176,7 +176,7 @@ export interface GroupCreateModel {
      * `replaceMemberKeys` and both metadata rules, `updatePolicy` narrows `changeRoles`,
      * `changeRules` and `changeVisibility`, `rotateKeys` rotation and `delete` deletion.
      */
-    commit: types.cloud.GroupTreeCommitStatement;
+    policy?: types.cloud.GroupRules;
 }
 
 export interface GroupAddMemberEntry {
@@ -191,7 +191,8 @@ export interface GroupAddMemberEntry {
 export interface GroupAddMembersModel {
     id: types.group.GroupId;
     /** The newcomers, index-aligned with `transition.positions` — that list is the only place a seat is named.
-     *  One or many: seating several at once is not n additions batched, it is one delta over their union. */
+     *  One or many: seating several at once is not n additions batched, it is one delta over their union. The
+     *  statement's `added` signs who they are; their roles are the bridge's, taken from here. */
     members: GroupAddMemberEntry[];
     keyId: types.core.KeyId;
     data: types.group.GroupData;
@@ -268,8 +269,8 @@ export interface GroupRemoveMembersModel {
 }
 
 /**
- * Changes the role of members already in the group, as a signed `roles` commit. No key moves: a role decides what
- * the bridge and the other members accept from somebody, not what they can read.
+ * Changes the role of members already in the group. No key moves and nothing is signed: a role decides what the
+ * bridge accepts from somebody, not what they can read. No counter moves either.
  *
  * Needs the `changeRoles` rule. Refused with `GROUP_LAST_MANAGER` when it would leave a group that has
  * managers with none.
@@ -278,15 +279,6 @@ export interface GroupSetRolesModel {
     id: types.group.GroupId;
     /** Each member at most once, and at least one of them changing lists. */
     changes: GroupAddMemberEntry[];
-    /** The current content key: a role change opens no epoch. */
-    keyId: types.core.KeyId;
-    /** The roster entry after the change. */
-    data: types.group.GroupData;
-    /** The statement: op `roles`, the tree as it stands, `addedManagers` and `addedUsers` naming who moved where. */
-    commit: types.cloud.GroupTreeCommitStatement;
-    expectedKeyVersion: number;
-    /** @see GroupAddMembersModel.expectedRosterVersion */
-    expectedRosterVersion: number;
 }
 
 /**
@@ -427,20 +419,13 @@ export interface GroupUpdatePrivateMetaModel {
 }
 
 /**
- * Sets the group's rules (`types.cloud.GroupRules`), as a signed commit (op `policy`) under the `changeRules` rule: the
- * rules are part of the signed group state, so a change is chained, CAS-ed and checked like any other commit.
- *
- * Neither metadata plane moves and no epoch advances; the tree and roster stay as they are.
+ * Sets the group's rules (`types.cloud.GroupRules`) under the `changeRules` rule. Bridge state, not a commit: no
+ * epoch, roster or metadata counter moves, and nothing is signed.
  */
 export interface GroupUpdatePolicyModel {
     id: types.group.GroupId;
-    /** The policy commit statement: `op: "policy"`, everything but `policyHash` unchanged, and the new rules in
-     *  `commit.policy`, all eight. */
-    commit: types.cloud.GroupTreeCommitStatement;
-    /** Current epoch (CAS). */
-    expectedKeyVersion: number;
-    /** Current roster version (CAS). */
-    expectedRosterVersion: number;
+    /** The new rules, all eight. */
+    policy: types.cloud.GroupRules;
 }
 
 /**
@@ -569,7 +554,7 @@ export interface GroupPublicInfo {
     rosterVersion: number;
     keyVersion: number;
     groupPubKey: types.cloud.GroupPubKey;
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
     visibleTo: types.cloud.GroupVisibility;
     /** The latest commit statement. Signed; the client checks it. */
@@ -618,7 +603,7 @@ export interface GroupSummary {
     rosterVersion: number;
     keyVersion: number;
     visibleTo: types.cloud.GroupVisibility;
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
 }
 
@@ -686,7 +671,7 @@ export interface GroupInfo {
     keyVersion: number;
     visibleTo: types.cloud.GroupVisibility;
     keyHistory: types.cloud.GroupPubKeyAtEpoch[];
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
     history: GroupHistoryEntryInfo[];
     // ── Tree state ───────────────────────────────────────────────────────────────────────────────────────────
@@ -1014,7 +999,7 @@ export interface IContextApi {
     groupReseat(model: GroupRemoveMembersModel): Promise<types.core.OK>;
     /**
      * Changes the role of members of a group
-     * @param model group's id, the members with their new roles, the roster entry and the statement
+     * @param model group's id, the members with their new roles
      * @returns "OK"
      */
     groupSetRoles(model: GroupSetRolesModel): Promise<types.core.OK>;

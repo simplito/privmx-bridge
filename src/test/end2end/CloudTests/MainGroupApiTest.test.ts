@@ -12,7 +12,7 @@ limitations under the License.
 import { BaseTestSet, shouldThrowErrorWithCode2, Test } from "../BaseTestSet";
 import * as assert from "assert";
 import { testData } from "../../datasets/testData";
-import { buildTree, creationStatement, policyCommitAgainst, registerUserKey, ServedGroup } from "../../testUtils/TreeFixtures";
+import { buildTree, creationStatement, registerUserKey } from "../../testUtils/TreeFixtures";
 import * as types from "../../../types";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
@@ -216,34 +216,27 @@ export class GroupApiTests extends BaseTestSet {
         }), "GROUP_VERSION_MISMATCH");
     }
     
-    /** The `groupUpdatePolicy` request the test user signs against the group as it stands now. */
-    private async policyCommit(groupId: types.group.GroupId, policy: types.cloud.GroupRules) {
-        const {group} = await this.apis.contextApi.groupGet({groupId, scope: "plan"});
-        return policyCommitAgainst(group as unknown as ServedGroup, testData.userId, policy);
-    }
-    
     /**
-     * The policy has a method of its own, and it disturbs neither signed envelope. It is a signed commit:
-     * the chain moves, the metadata counters do not, and a commit planned on the old head is a lost race.
+     * The policy has a method of its own, and it disturbs neither signed envelope. It is bridge state: no
+     * statement, no counter moves, and the later write wins.
      */
     private async updatePolicyWithoutTouchingMetadata() {
         const groupId = this.requireGroupId();
         const before = (await this.apis.contextApi.groupGet({groupId})).group;
         
-        const first = await this.policyCommit(groupId, {...CommitStatement.DEFAULT_RULES, addMembers: "members"});
-        assert(await this.apis.contextApi.groupUpdatePolicy(first) === "OK", "groupUpdatePolicy did not return OK");
+        assert(await this.apis.contextApi.groupUpdatePolicy({id: groupId, policy: {...CommitStatement.DEFAULT_RULES, addMembers: "members"}}) === "OK",
+            "groupUpdatePolicy did not return OK");
         const after = (await this.apis.contextApi.groupGet({groupId})).group;
         assert(after.policy?.addMembers === "members", `policy did not land, got ${JSON.stringify(after.policy)}`);
         assert(after.publicMetaVersion === before.publicMetaVersion, "a policy write moved the public counter");
         assert(after.privateMetaVersion === before.privateMetaVersion, "a policy write moved the private counter");
         assert(after.rosterVersion === before.rosterVersion, "a policy write moved the roster version");
+        assert(after.treeCommit?.seq === before.treeCommit?.seq, "a policy write appended a statement");
         assert(after.publicMeta.data === before.publicMeta.data, "a policy write rewrote the public envelope");
         assert(after.privateMeta.data === before.privateMeta.data, "a policy write rewrote the private envelope");
         
-        // The same statement again extends a head that is gone: a lost race, not a second write.
-        await shouldThrowErrorWithCode2(() => this.apis.contextApi.groupUpdatePolicy(first), "ROTATED_ALREADY");
-        assert(await this.apis.contextApi.groupUpdatePolicy(await this.policyCommit(groupId, {...CommitStatement.DEFAULT_RULES, editPublicMeta: "members"})) === "OK",
-            "a second policy commit planned on the new head must land");
+        assert(await this.apis.contextApi.groupUpdatePolicy({id: groupId, policy: {...CommitStatement.DEFAULT_RULES, editPublicMeta: "members"}}) === "OK",
+            "a second policy write must land");
         const twice = (await this.apis.contextApi.groupGet({groupId})).group;
         assert(twice.policy?.editPublicMeta === "members" && twice.policy?.addMembers === "managers", "the later policy write must win");
         assert(twice.publicMetaVersion === before.publicMetaVersion, "still no counter moved");
