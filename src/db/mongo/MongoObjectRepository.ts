@@ -290,14 +290,14 @@ export class MongoObjectRepository<K extends string|number, V> implements Object
     }
     
     /** Perform find with sort, skip and limit and returns list of found elements and count of all matched elements */
-    async matchX(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryRootField?: string) {
-        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryRootField)] : [];
+    async matchX(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryMetaPath?: string) {
+        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryMetaPath)] : [];
         return this.getMatchingPage([{$match: match}, ...mongoQueries], listParams, sortBy);
     }
     
     /** Extracts lastModificationDate from item and uses it for sorting */
-    async matchWithUpdates(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryRootField?: string) {
-        const extendedStage: any[] = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryRootField)] : [];
+    async matchWithUpdates(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryMetaPath?: string) {
+        const extendedStage: any[] = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryMetaPath)] : [];
         if (sortBy === "updates") {
             extendedStage.push({
                 $addFields: {

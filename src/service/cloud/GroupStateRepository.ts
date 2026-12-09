@@ -19,6 +19,7 @@ import type { TreeCommit } from "./keytree/TreeTransitionValidator";
 import { AppException } from "../../api/AppException";
 import { DbDuplicateError } from "../../error/DbDuplicateError";
 import { LadderArchive } from "./keytree/LadderArchive";
+import { FilterableMeta } from "./FilterableMeta";
 
 /**
  * Group state that would otherwise grow the group document without a ceiling: tree nodes, tree edges, history
@@ -201,13 +202,20 @@ export class GroupStateRepository {
         return this.privateMetaEntries.get(GroupStateRepository.privateMetaEntryId(groupId));
     }
     
-    /** Replaces the group's public-metadata entry: one row per group, so a later version supersedes rather
-     *  than piles up. */
+    /**
+     * Replaces the group's public-metadata entry: one row per group, so a later version supersedes rather than
+     * piles up.
+     *
+     * The queryable copy is taken from the entry's own bytes here, where the row is written, so no caller can
+     * store a plane without it or store one that disagrees with the bytes beside it. A caller's own
+     * `publicMetaObject` is dropped: the client sends the plane once, and what `groupList` filters on is the
+     * bridge's reading of it.
+     */
     async writePublicMetaEntry(entry: db.group.GroupPublicMetaEntry): Promise<void> {
         const {id, ...doc} = entry;
         await this.publicMetaEntries.collection.replaceOne(
             {_id: id},
-            doc as Omit<db.group.GroupPublicMetaEntry, "id">,
+            {...doc, publicMetaObject: FilterableMeta.copyOfBlob(entry.data)} as Omit<db.group.GroupPublicMetaEntry, "id">,
             {...this.publicMetaEntries.getOptions(), upsert: true},
         );
     }

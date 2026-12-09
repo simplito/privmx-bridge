@@ -819,10 +819,69 @@ it("getPage turns an id query into an `_id` match between the context filter and
     const {repository, pipelines} = createPageRepository();
     await repository.getPage(contextId, {...LIST_PARAMS, query: {"#id": {$in: [engineeringId, legalId]}}}, "createDate");
     const [contextStage, queryStage, projectStage] = pipelines[0];
+    // A query that names only the group document's own fields is served without the metadata join: three stages,
+    // as before the plane became reachable.
     assert.strictEqual(pipelines[0].length, 3);
     assert.deepStrictEqual(contextStage, {$match: {contextId: contextId}}, "the context filter runs first, so a foreign id cannot be reached");
     assert.deepStrictEqual(queryStage, {$match: {$and: [{_id: {$in: [engineeringId, legalId]}}]}}, "`#id` addresses `_id`");
     assert.ok("$project" in projectStage, "and the query sees whole documents, not the summary");
+});
+
+it("getPage joins the metadata entry once a query names one of its fields beside a '#' one", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {$or: [{"#id": engineeringId}, {name: "Team"}]}}, "createDate");
+    assert.strictEqual(pipelines[0].length, 6, "one field past the document is enough to need the join");
+    assert.deepStrictEqual(pipelines[0][3], {$match: {$or: [
+        {$and: [{_id: engineeringId}]},
+        {$and: [{"publicMetaEntry.publicMetaObject.name": "Team"}]},
+    ]}}, "and both halves are addressed as they were");
+});
+
+it("getPage leaves the join out of a '$nor' that names the group document's own fields only", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {$nor: [{"#id": engineeringId}, {"#creator": janek}]}}, "createDate");
+    assert.strictEqual(pipelines[0].length, 3, "nesting does not make a '#'-only query pay for the join");
+    assert.deepStrictEqual(pipelines[0][1], {$match: {$nor: [
+        {$and: [{_id: engineeringId}]},
+        {$and: [{creator: janek}]},
+    ]}});
+});
+
+/**
+ * A group whose entry the join did not bring in has no queryable copy, and Mongo matches a missing path against
+ * `null`. Asking for a field that holds `null` must serve the groups that hold one, not every group without an
+ * entry — the same reading `{name: "Team"}` already has.
+ */
+it("getPage asks a null-valued public-meta query for a field that is there", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {name: null}}, "createDate");
+    assert.deepStrictEqual(pipelines[0][3], {$match: {$and: [
+        {"publicMetaEntry.publicMetaObject.name": {$eq: null, $exists: true}},
+    ]}});
+});
+
+/**
+ * A query on public metadata is matched against the group's current entry, which lives in its own collection.
+ *
+ * The join is what makes the plane reachable at all, and dropping it again is what keeps a filtered listing
+ * serving the same fields as an unfiltered one — neither can be seen from the result of a single query.
+ */
+it("getPage matches a public-meta query against the joined entry and leaves the join out of the page", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {name: "Team"}}, "createDate");
+    const [contextStage, lookupStage, unwindStage, queryStage, unsetStage, projectStage] = pipelines[0];
+    assert.strictEqual(pipelines[0].length, 6);
+    assert.deepStrictEqual(contextStage, {$match: {contextId: contextId}}, "the context filter still runs first");
+    assert.deepStrictEqual(lookupStage, {$lookup: {
+        from: "groupPublicMetaEntry",
+        localField: "_id",
+        foreignField: "groupId",
+        as: "publicMetaEntry",
+    }}, "one row per group, so the join brings in the entry in force");
+    assert.deepStrictEqual(unwindStage, {$unwind: {path: "$publicMetaEntry", preserveNullAndEmptyArrays: true}}, "a group without an entry still answers a '#' query");
+    assert.deepStrictEqual(queryStage, {$match: {$and: [{"publicMetaEntry.publicMetaObject.name": "Team"}]}}, "the query addresses the joined entry");
+    assert.deepStrictEqual(unsetStage, {$unset: "publicMetaEntry"}, "the join is dropped before the page is served");
+    assert.ok("$project" in projectStage, "and the projection is still last");
 });
 
 it("a page of 100 groups of 16k members projects to a few KB, nowhere near the 16 MB document limit", async () => {

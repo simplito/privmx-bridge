@@ -94,14 +94,56 @@ export class GroupRepository {
     }
     
     private pageStages(contextId: types.context.ContextId, listParams: types.core.ListModel, onlyForUser?: types.cloud.UserId) {
-        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query)] : [];
         // `onlyForUser` narrows to the caller's own groups, served off the `{contextId, users}` /
         // `{contextId, managers}` indexes from Migration071. In the same `$match` as `contextId`, so no query
         // from `listParams` can widen it back.
         const match = onlyForUser === undefined
             ? {contextId: contextId}
             : {contextId: contextId, $or: [{users: onlyForUser}, {managers: onlyForUser}]};
-        return [{$match: match}, ...mongoQueries];
+        return [{$match: match}, ...this.queryStages(listParams)];
+    }
+    
+    /**
+     * The stages a `listParams.query` adds: the query is matched against the group's current public-metadata
+     * entry, joined in for the duration of the pipeline.
+     *
+     * The plane does not live on the group document — it is one row per group in `groupPublicMetaEntry`, written
+     * over on every update — so what the join brings in is the metadata in force and nothing else: a superseded
+     * entry is replaced, never kept beside it. The join is dropped again before the page is served, so a listing
+     * carries the same fields with a query as without one.
+     *
+     * What is matched is `publicMetaEntry.publicMetaObject`, the copy `writePublicMetaEntry` takes from the bytes
+     * — a field of the row, beside the client's blob rather than inside it, so nothing a client sends is matched
+     * on. A row left without one, which only a backfilled database can hold, answers `#` fields only.
+     *
+     * A group whose entry is missing still answers a query over `#` fields, which are the group document's own —
+     * and a query that asks for nothing else is served without the join, as it was before the plane was reachable.
+     * That matters: the join is a seek per group in the context, twice over, since the page and its count are two
+     * pipelines and neither sorts or limits before these stages run.
+     *
+     * `create` and `updatePublicMeta` write the group document and the entry in one transaction, so no listing
+     * sees one without the other. `$lookup` is not read from a snapshot, so the two halves a listing joins may
+     * still come from either side of a concurrent write — which changes no result here, since what is matched
+     * comes from the entry alone and what is served comes from the group document alone.
+     */
+    private queryStages(listParams: types.core.ListModel) {
+        if (!listParams.query) {
+            return [];
+        }
+        if (!MongoQueryConverter.referencesPublicMeta(listParams.query)) {
+            return [MongoQueryConverter.convertQuery(listParams.query)];
+        }
+        return [
+            {$lookup: {
+                from: GroupStateRepository.PUBLIC_META_ENTRY_COLLECTION_NAME,
+                localField: "_id",
+                foreignField: "groupId",
+                as: "publicMetaEntry",
+            }},
+            {$unwind: {path: "$publicMetaEntry", preserveNullAndEmptyArrays: true}},
+            MongoQueryConverter.convertQuery(listParams.query, "publicMetaEntry.publicMetaObject"),
+            {$unset: "publicMetaEntry"},
+        ];
     }
     
     /** Ids of the groups in the given context the user belongs to (member or manager) — used by Phase 2 grantee

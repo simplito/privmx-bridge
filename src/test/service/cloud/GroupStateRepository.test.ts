@@ -57,6 +57,11 @@ function fakeRepository<K extends string, V>(docs: V[], captured: Captured) {
             captured.operations.push(...operations);
             return {} as never;
         }) as never,
+        // A metadata plane is written on its own, not in a batch; captured in the shape a batched one takes.
+        replaceOne: (async (filter: unknown, replacement: unknown, options: unknown) => {
+            captured.operations.push({replaceOne: {filter, replacement, ...(options as object)}} as never);
+            return {} as never;
+        }) as never,
     });
     // The whole builder the repository chains, not just `sort`: a head read is
     // `query(...).sort(...).limit(1).props(...).array()`, and a fake missing a link fails as a TypeError rather
@@ -276,6 +281,42 @@ it("each metadata plane's head is one lookup, not a sort over the plane", async 
     assert.strictEqual(captured.privateMetaEntries.filter, null);
     assert.deepStrictEqual(captured.publicMetaEntries.gets, [`${groupId}|publicMeta`]);
     assert.deepStrictEqual(captured.privateMetaEntries.gets, [`${groupId}|privateMeta`]);
+});
+
+/**
+ * The queryable copy `groupList` filters on is made here, from the bytes of the entry being written, so a plane
+ * can never be stored without one and a client cannot hand one in. Written beside the client's blob, never into
+ * it: what a reader gets back is the blob it sent, byte for byte.
+ */
+it("writes the public plane with the bridge's own reading of its bytes beside it", async () => {
+    const entry = (publicMeta: unknown, publicMetaObject?: unknown) => ({
+        id: GroupStateRepository.publicMetaEntryId(groupId),
+        groupId: groupId,
+        version: 1 as types.group.GroupVersion,
+        keyId: "k" as types.core.KeyId,
+        keyVersion: 1,
+        data: {publicMeta, ...(publicMetaObject === undefined ? {} : {publicMetaObject})} as types.group.GroupData,
+        created: 0 as types.core.Timestamp,
+        author: "janek" as types.cloud.UserId,
+    });
+    const b64 = (text: string) => Buffer.from(text).toString("base64");
+    const written = async (e: db.group.GroupPublicMetaEntry) => {
+        const {repository, captured} = createStateRepository();
+        await repository.writePublicMetaEntry(e);
+        const op = captured.publicMetaEntries.operations[0] as unknown as {replaceOne: {filter: {_id: string}, replacement: db.group.GroupPublicMetaEntry, upsert: boolean}};
+        return op.replaceOne;
+    };
+    const named = await written(entry(b64(JSON.stringify({name: "Team"}))));
+    assert.deepStrictEqual(named.replacement.publicMetaObject, {name: "Team"});
+    assert.deepStrictEqual(named.replacement.data, {publicMeta: b64(JSON.stringify({name: "Team"}))}, "the blob is stored as it was sent");
+    assert.deepStrictEqual(named.filter, {_id: `${groupId}|publicMeta`});
+    assert.strictEqual(named.upsert, true, "one row per group, replaced");
+    
+    const lying = await written(entry(b64(JSON.stringify({name: "Team"})), {name: "Other"}));
+    assert.deepStrictEqual(lying.replacement.publicMetaObject, {name: "Team"}, "a copy sent along is not what the listing matches");
+    
+    const plain = await written(entry(b64("not json")));
+    assert.strictEqual(plain.replacement.publicMetaObject, null, "and a plane with nothing to index says so");
 });
 
 it("deleting a group's state leaves neither metadata plane behind", async () => {

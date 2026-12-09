@@ -130,6 +130,8 @@ export interface GroupCreateModel {
     visibleTo?: types.cloud.GroupVisibility;
     /** The roster/tree plane's first entry: carries the roster tag and no metadata. */
     data: types.group.GroupData;
+    /** Sent once, as the bytes in its `publicMeta` field; when they are a JSON object the bridge decodes them
+     *  itself, and that reading is what `groupList` filters on. */
     publicMeta: types.group.GroupData;
     privateMeta: types.group.GroupData;
     keyId: types.core.KeyId;
@@ -411,6 +413,8 @@ export interface GroupCreateResult {
 export interface GroupUpdatePublicMetaModel {
     id: types.group.GroupId;
     resourceId?: types.core.ClientResourceId;
+    /** The plane as `groupCreate` takes it. A public plane that stops being a JSON object stops answering
+     *  queries over its fields. */
     data: types.group.GroupData;
     keyId: types.core.KeyId;
     /** CAS on `publicMetaVersion`, unconditional — there is no `force`. */
@@ -585,6 +589,12 @@ export interface GroupSetVisibilityModel {
     visibleTo: types.cloud.GroupVisibility;
 }
 
+/** `query` matches fields of the group's current public metadata, as in a module's listing; a `#` field addresses
+ *  the group document itself (`#id`, `#creator`). A group whose public metadata is not a JSON object answers `#`
+ *  fields only.
+ *
+ *  What a `#`-less field is matched against is the bridge's own reading of the bytes the group holds, as it is
+ *  for a space: a group cannot be listed under a name its signed public metadata does not hold. */
 export interface GroupListModel extends types.core.ListModel {
     contextId: types.context.ContextId;
     sortBy?: "createDate"|"lastModificationDate";
@@ -832,7 +842,8 @@ export interface SpaceCreateModel {
     keyId: types.core.KeyId;
     /** Key version 1, one entry per recipient. */
     keys: types.cloud.SpaceKeyEntry[];
-    /** At most 64 KiB once base64-decoded: a space is a key holder, and a page of `spaceList` carries both planes. */
+    /** At most 64 KiB once base64-decoded: a space is a key holder, and a page of `spaceList` carries both planes.
+     *  Sent once; when its bytes are a JSON object the bridge decodes them itself, and `spaceList` filters on that. */
     publicMeta: types.space.SpaceData;
     /** At most 64 KiB plus 4 KiB for the envelope it is sealed in, once base64-decoded. */
     privateMeta: types.space.SpaceData;
@@ -893,6 +904,9 @@ export interface SpaceGetKeyArchiveResult {
     nextKeyVersion?: number;
 }
 
+/** `query` matches fields of the space's public metadata, as in a module's listing; a `#` field addresses the
+ *  space document itself (`#id`, `#creator`). A space whose public metadata is not a JSON object answers `#`
+ *  fields only. */
 export interface SpaceListModel extends types.core.ListModel {
     contextId: types.context.ContextId;
     sortBy?: "createDate"|"lastModificationDate";
@@ -961,7 +975,7 @@ export interface SpaceRotateKeyResult {
 export interface SpaceUpdateMetaModel {
     id: types.space.SpaceId;
     /** Base64-decoded, at most 64 KiB for the public plane and 64 KiB plus a 4 KiB envelope allowance for the
-     *  private one. */
+     *  private one. A public plane that stops being a JSON object stops answering queries over its fields. */
     meta: types.space.SpaceData;
     /** The version of that metadata the caller read. */
     version: number;

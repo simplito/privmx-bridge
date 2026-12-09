@@ -49,6 +49,7 @@ import { Migration075GroupRungsWithoutEraLinks } from "./Migration075GroupRungsW
 import { Migration076GroupEpochKeyLookups } from "./Migration076GroupEpochKeyLookups";
 import { Migration077Spaces } from "./Migration077Spaces";
 import { Migration079ResourceIdPerContext } from "./Migration079ResourceIdPerContext";
+import { Migration080GroupPublicMetaObject } from "./Migration080GroupPublicMetaObject";
 
 export type MigrationId = string&{__migrationId: never};
 
@@ -103,6 +104,7 @@ export class MigrationManager {
         Migration076GroupEpochKeyLookups,
         Migration077Spaces,
         Migration079ResourceIdPerContext,
+        Migration080GroupPublicMetaObject,
     ];
     static DB_VERSION: string|null = null;
     

@@ -24,6 +24,7 @@ import { GroupEpochs } from "../../api/main/GroupKeys";
 import { Crypto } from "../../utils/crypto/Crypto";
 import { ByteWriter } from "./keytree/ByteWriter";
 import { DateUtils } from "../../utils/DateUtils";
+import { FilterableMeta } from "./FilterableMeta";
 import { Roster, SpaceStatement } from "./SpaceStatement";
 import { CommitStatement } from "./keytree/CommitStatement";
 import { GroupRotationRateLimiter } from "../../cluster/master/ipcServices/GroupRotationRateLimiter";
@@ -416,6 +417,7 @@ export class SpaceService extends BaseContainerService {
             seq: 1,
             statement: model.statement,
             publicMeta: model.publicMeta,
+            publicMetaObject: FilterableMeta.copyOf(model.publicMeta),
             privateMeta: model.privateMeta,
             publicMetaVersion: 1,
             privateMetaVersion: 1,
@@ -535,7 +537,12 @@ export class SpaceService extends BaseContainerService {
         if (model.version !== space[counter]) {
             throw new AppException("SPACE_VERSION_MISMATCH");
         }
-        const changed = await this.write(space, user.userId, {[plane]: model.meta, [counter]: space[counter] + 1});
+        // The queryable copy is rewritten with the plane it is taken from, so a renamed space answers to its new
+        // name and a space that stops being JSON stops answering at all.
+        const changes: Partial<db.space.Space> = plane === "publicMeta"
+            ? {publicMeta: model.meta, publicMetaObject: FilterableMeta.copyOf(model.meta)}
+            : {privateMeta: model.meta};
+        const changed = await this.write(space, user.userId, {...changes, [counter]: space[counter] + 1});
         this.spaceNotificationService.sendUpdatedSpace(changed, "metaUpdated");
         return changed;
     }

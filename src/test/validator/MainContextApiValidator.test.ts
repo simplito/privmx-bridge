@@ -740,6 +740,19 @@ it("a space's metadata is capped on its decoded bytes: 64 KiB public, 64 KiB plu
     expect(Utils.try(() => validator().validate("spaceUpdatePublicMeta", {id: "ab".repeat(32), meta: "!".repeat(64 * 1024 + 1), version: 1})).success).toBe(false);
 });
 
+/**
+ * A space's public plane is sent once and the bridge decodes it to filter on. The model is what guarantees that:
+ * a second, queryable copy from the client would be a copy that could disagree with the bytes it claims to be.
+ */
+it("a space's public plane takes the bytes and nothing beside them", () => {
+    const bytes = Buffer.from(JSON.stringify({name: "crm"})).toString("base64");
+    const update = (model: object) =>
+        Utils.try(() => validator().validate("spaceUpdatePublicMeta", {id: "ab".repeat(32), meta: bytes, version: 1, ...model})).success;
+    expect(update({})).toBe(true);
+    expect(update({metaObject: {name: "crm"}})).toBe(false);
+    expect(update({publicMetaObject: {name: "crm"}})).toBe(false);
+});
+
 it("ContextApiValidator: a space id is always derived, 64 lowercase hex digits; groupGetMany takes 1 to 128 ids", () => {
     const valid = (method: string, model: object) => Utils.try(() => validator().validate(method, model)).success;
     expect(valid("spaceGet", {id: "ab".repeat(32)})).toBe(true);
