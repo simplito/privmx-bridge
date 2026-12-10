@@ -18,6 +18,7 @@ import { buildTree, creationStatement, registerUserKey, useRealNodeKeys } from "
 import { createStatement, signSpaceStatement } from "../../testUtils/SpaceFixtures";
 import { Roster } from "../../../service/cloud/SpaceStatement";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
+import { SpaceService } from "../../../service/cloud/SpaceService";
 
 /**
  * What an application's backend reads of groups and spaces: enough to decide whether a write may be stored
@@ -120,6 +121,20 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         // A group that has managers keeps one.
         await this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: me, role: "user"}]});
         await shouldThrowErrorWithCode(() => this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: bob, role: "user"}]}), "GROUP_LAST_MANAGER");
+    }
+    
+    @Test()
+    async shouldLetTheBackendSetASpacesRolesAndRules() {
+        // As for groups: roles and rules are the bridge's, the backend may set them whatever the space's rules say,
+        // nothing is signed and no key moves.
+        const groupId = await this.createGroup();
+        const spaceId = await this.createSpace(groupId);
+        assert(await this.plainApis.spaceApi.changeRules({spaceId, rules: {...SpaceService.DEFAULT_RULES, changeRoles: "nobody", changeRules: "nobody"}}) === "OK", "space/changeRules did not return OK");
+        assert(await this.plainApis.spaceApi.changeRoles({spaceId, changes: [{groupId, role: "manager"}]}) === "OK", "space/changeRoles did not return OK");
+        const {space} = await this.plainApis.spaceApi.getSpace({spaceId});
+        assert(space.groups[0].role === "manager" && space.rules?.changeRoles === "nobody" && space.keyVersion === 1, `space mismatch: ${JSON.stringify(space)}`);
+        await this.plainApis.spaceApi.changeRoles({spaceId, changes: [{userId: me, role: "user"}]});
+        await shouldThrowErrorWithCode(() => this.plainApis.spaceApi.changeRoles({spaceId, changes: [{groupId, role: "user"}]}), "SPACE_LAST_MANAGER");
     }
     
     private async createSpace(groupId: types.group.GroupId) {

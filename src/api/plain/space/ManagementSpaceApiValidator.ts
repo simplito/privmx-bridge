@@ -27,6 +27,16 @@ export class ManagementSpaceApiValidator extends BaseValidator {
             contextId: this.tv.cloudContextId,
         }));
         
+        this.registerMethod("changeRoles", this.builder.createObject({
+            spaceId: this.tv.spaceId,
+            changes: this.tv.spaceRoleChanges,
+        }));
+        
+        this.registerMethod("changeRules", this.builder.createObject({
+            spaceId: this.tv.spaceId,
+            rules: this.tv.spaceRules,
+        }));
+        
         this.registerMethod("deleteSpace", this.builder.createObject({
             spaceId: this.tv.spaceId,
         }));
