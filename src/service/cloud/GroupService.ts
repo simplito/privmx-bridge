@@ -248,9 +248,9 @@ export class GroupService extends BaseContainerService {
     async createGroup(cloudUser: CloudUser, resourceId: types.core.ClientResourceId, contextId: types.context.ContextId, type: types.group.GroupType|undefined,
         groupPubKey: types.cloud.GroupPubKey, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.group.GroupData,
         publicMeta: types.group.GroupData, privateMeta: types.group.GroupData, keyId: types.core.KeyId,
-        rules: types.cloud.GroupRules|undefined, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
+        policy: types.cloud.GroupRules = CommitStatement.DEFAULT_RULES, tree: types.cloud.GroupTreeState,
+        statement: types.cloud.GroupTreeCommitStatement,
         groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">, visibleTo?: types.cloud.GroupVisibility) {
-        const policy = rules ?? CommitStatement.DEFAULT_RULES;
         const allUsers = Utils.uniqueFromArrays(users, managers);
         this.assertWithinLimit(allUsers.length);
         this.assertWithinLimit(tree.numLeaves, true);
@@ -438,7 +438,7 @@ export class GroupService extends BaseContainerService {
         return {groupRepository, group, modifier};
     }
     
-    /** Changes the rules `policy` names, merged over the stored ones; the others stay. */
+    /** Merges the named rules over the stored ones. */
     async updatePolicy(executor: Executor, groupId: types.group.GroupId, policy: Partial<types.cloud.GroupRules>) {
         if (Object.keys(policy).length === 0) {
             throw new AppException("INVALID_PARAMS", "no rule to change");
@@ -507,7 +507,7 @@ export class GroupService extends BaseContainerService {
             // A rotation moves no node, so the statement vouches for the tree exactly as it stands.
             await this.chargingRefusals(budget, "rotate", model.id, user.userId, async () => {
                 this.assertStatementIsValid(model.commit, user, {
-                    ...this.unchangedStatement(oldGroup, "rotate", await GroupService.currentTree(groupRepository, oldGroup), [], previous),
+                    ...this.unchangedStatement(oldGroup, "rotate", TreeHash.of({...oldGroup, nodes: await groupRepository.state.getNodes(oldGroup.id)}), [], previous),
                     keyVersion: newKeyVersion,
                     groupPubKey: model.groupPubKey,
                     rosterVersion: oldGroup.rosterVersion + 1,
@@ -1235,11 +1235,6 @@ export class GroupService extends BaseContainerService {
      *  nothing here is needed to adopt anything. */
     private static rotatedAlreadyData(winner: db.group.Group): RotatedAlreadyData {
         return {keyVersion: winner.keyVersion, groupPubKey: winner.groupPubKey};
-    }
-    
-    /** The tree as it stands, as a commit that moves no node (a rotation) signs it. */
-    private static async currentTree(groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>, group: db.group.Group) {
-        return TreeHash.of({...group, nodes: await groupRepository.state.getNodes(group.id)});
     }
     
     /** A lost compare-and-swap: where the winner left the epoch, as stored now (`fallback` if the group is gone). */

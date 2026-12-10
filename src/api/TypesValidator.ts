@@ -590,17 +590,7 @@ export class TypesValidator {
             editPrivateMeta: this.builder.optional(who),
         });
         // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
-        this.groupRules = this.builder.createObject({
-            addMembers: who,
-            removeMembers: who,
-            replaceMemberKeys: who,
-            changeRoles: who,
-            changeRules: who,
-            changeVisibility: who,
-            editPublicMeta: who,
-            editPrivateMeta: who,
-        });
-        // An update names any subset; whether it names any is the service's check.
+        this.groupRules = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, who])));
         this.groupRulesUpdate = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, this.builder.optional(who)])));
         this.contextPolicy = this.builder.addFields(this.itemPolicy, {
             thread: this.builder.optional(this.containerPolicy),

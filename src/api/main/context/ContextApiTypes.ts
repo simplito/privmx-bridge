@@ -154,8 +154,8 @@ export interface GroupCreateModel {
     commit: types.cloud.GroupTreeCommitStatement;
     /**
      * The group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members` or `nobody`; every rule
-     * `managers` when absent. An operation needs every rule whose
-     * responsibility it touches, as the rules stand before it:
+     * `managers` when absent. An operation needs every rule whose responsibility it touches, as the rules stand
+     * before it:
      *
      * - add a plain member: `addMembers`; add a manager: `addMembers` + `changeRoles`
      * - remove a plain member: `removeMembers`; a manager: `removeMembers` + `changeRoles`; yourself: refused,
@@ -728,8 +728,7 @@ export type GroupChangeKind = "created"|"publicMetaUpdated"|"privateMetaUpdated"
  * about the change calls `groupGet`; one that does not pays nothing. The four counters are what let it decide
  * without asking — and which plane moved.
  *
- * A `policyUpdated` moves no counter at all: the policy is not inside any signed envelope, so there is nothing
- * for a client to re-verify and no version for it to advance.
+ * Bridge-state changes (`policyUpdated`, `rolesChanged`, `visibilityChanged`) move no counter: read `changeKind`.
  */
 export interface GroupChangedEventData {
     groupId: types.group.GroupId;
@@ -930,8 +929,8 @@ export interface SpaceRotateKeyModel {
     /** Repair rungs, one more rung each for a span of a version below the new one: `atKeyVersion` < the new version,
      *  `targetKeyVersion` one of `LadderMath.rungSpansFor(atKeyVersion, 1)`'s targets, at most one per span, sealed as
      *  a normal rung. Stored beside the span's other rungs (never over them), at most 4 per span; together with
-     *  `rungs` at most 64. Only for a manager (else `ACCESS_DENIED`); a span
-     *  already full, a span that is no canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
+     *  `rungs` at most 64. Only for a manager (else `ACCESS_DENIED`); a span already full, a span that is no
+     *  canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
     repairRungs?: types.cloud.SpaceRung[];
     /** The next statement at the new key version, op `rotate` (or `remove`): `removedGroups`/`removedUsers` name who
      *  leaves (only on `remove`), `refreshedGroups` every staying group the new key is wrapped to at a newer epoch
@@ -1099,19 +1098,19 @@ export interface IContextApi {
     spaceDelete(model: SpaceIdModel): Promise<types.core.OK>;
     /**
      * Adds recipients, with the current version of the key wrapped for each. Needs the `addGroupRecipients` rule to
-     * add a group, `addUserRecipients` to add a user (both for both), and `changeRoles` to add a manager.
+     * add a group, `addUserRecipients` to add a user (both when adding both), and `changeRoles` to add a manager.
      * @param model id of the space, the new recipients and their wraps
      * @returns "OK"
      */
     spaceAddRecipients(model: SpaceAddRecipientsModel): Promise<types.core.OK>;
     /**
-     * Changes the roles of recipients of a space. Not signed, no new key version. Needs the `changeRoles` rule.
+     * Changes the roles of recipients of a space. Needs the `changeRoles` rule.
      * @param model id of the space, recipients with their new roles
      * @returns "OK"
      */
     spaceSetRoles(model: SpaceSetRolesModel): Promise<types.core.OK>;
     /**
-     * Changes the rules of a space it names, the others stay. Not signed, no new key version. Needs the `changeRules` rule.
+     * Changes the rules of a space it names, the others stay. Needs the `changeRules` rule.
      * @param model id of the space, the rules to change (at least one)
      * @returns "OK"
      */

@@ -1349,9 +1349,8 @@ it("SECURITY: a statement that does not describe the state the commit leaves beh
 });
 
 it("SECURITY: a statement must extend exactly the latest one stored, else it lost a race (retryable)", async () => {
-    // What the signer saw as the history is part of what it signs; any other base is a fork. Any
-    // commit moves the head, so a statement on another base is
-    // answered as a lost race, before the tree is read and charged to nothing.
+    // What the signer saw as the history is part of what it signs; any other base is a fork. Any commit moves the
+    // head, so a statement on another base is answered as a lost race, before the tree is read and charged to nothing.
     const group = treeBackedGroup();
     const {groupService, groupRepository, groupRotationRateLimiter} = createGroupService(group);
     const model = selfUpdateModel(group, alice);

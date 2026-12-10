@@ -25,9 +25,9 @@ type Deltas = Pick<types.cloud.SpaceStatement, "addedGroups"|"addedUsers"|"remov
 /**
  * One signed entry of a space's history: who its recipients are after a change, which version of its key they hold,
  * and who made the change through which standing (as a user, or through a group). Roles and rules are not in it: they
- * grant no key, so they are the bridge's state, enforced by the bridge alone. The bytes are the ones the Endpoint
- * signs and replays; the bridge checks that an entry continues the history and describes the state it stores, and
- * leaves the question of whether the signer was entitled to the readers.
+ * grant no key, so they are the bridge's state. The bytes are the ones the Endpoint signs and replays; the bridge
+ * checks that an entry continues the history and describes the state it stores, and whether its signer was entitled
+ * by the space's rules.
  */
 export class SpaceStatement {
     
@@ -61,7 +61,7 @@ export class SpaceStatement {
         return writer;
     }
     
-    /** The whole roster without roles, sorted by id byte-wise, so the order on the wire does not matter. */
+    /** The whole roster, sorted by id byte-wise, so the order on the wire does not matter. */
     static rosterHash(roster: Roster): Buffer {
         const writer = SpaceStatement.groupList(new ByteWriter().tag("pmx-space-roster-v2"), roster.groups);
         return Crypto.sha256(SpaceStatement.userList(writer, roster.users).bytes());

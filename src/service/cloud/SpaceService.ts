@@ -67,7 +67,7 @@ export class SpaceService extends BaseContainerService {
     /** Rungs one rotation carries, its own and repairs together. */
     static readonly MAX_REQUEST_RUNGS = 64;
     
-    /** The rules of a space created without any: what a space allowed before it had rules. */
+    /** The rules of a space created without any. */
     static readonly DEFAULT_RULES: types.cloud.SpaceRules = Object.freeze({
         addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers",
         rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers",
@@ -223,8 +223,7 @@ export class SpaceService extends BaseContainerService {
      * Holds a submitted statement to the history it continues and to the state the bridge is about to store, and
      * the standing it names (a user the space names, or a recipient group the signer belongs to) to one the signer
      * has. A statement the readers would refuse must not get into the history, or every reader would stop at it for
-     * good. Whether the signer may make the change is the space's rules', checked by the caller of this against the
-     * roles the bridge keeps: no role is signed.
+     * good. Whether the signer may make the change is the caller's check (`requireRules`).
      */
     static assertStatement(st: types.cloud.SpaceStatement, x: {
         spaceId: types.space.SpaceId, contextId: types.context.ContextId, prior?: Pick<db.space.Space, "seq"|"statement"|"groups"|"users">,
@@ -331,8 +330,7 @@ export class SpaceService extends BaseContainerService {
     }
     
     /**
-     * A space and the caller's role in it. A backend (no user) is no caller: it reads (served no keys) and deletes; it
-     * changes roles and rules through `changeBridgeState`, where only a plain executor skips the rules.
+     * A space and the caller's role in it. A backend (no user) is no caller: it reads (served no keys) and deletes.
      */
     private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl, fresh = false) {
         // A read in a session is never one shared with a concurrent read (`withSingleFlightCache`), so a retry after
@@ -599,9 +597,6 @@ export class SpaceService extends BaseContainerService {
         return {space, user: caller};
     }
     
-    /** Attempts of a role or rule change before a concurrent write's `SPACE_VERSION_MISMATCH` is passed on. */
-    private static readonly BRIDGE_STATE_ATTEMPTS = 3;
-    
     /**
      * Roles and rules grant no key, so they are the bridge's state: nothing is signed and the key does not move. A
      * recipient needs the space's `rule`; the application's backend (a plain executor, which checked its API key
@@ -612,7 +607,7 @@ export class SpaceService extends BaseContainerService {
         change: (space: db.space.Space) => Partial<db.space.Space>|undefined) {
         const acl = rule === "changeRoles" ? "context/spaceSetRoles" : "context/spaceUpdateRules";
         for (let attempt = 1; ; attempt++) {
-            const {space, caller} = await this.load(executor, id, acl, true);
+            const {space, caller} = await this.load(executor, id, acl, attempt > 1);
             if (caller) {
                 SpaceService.requireRules(space, caller.role, rule);
             }
@@ -627,7 +622,8 @@ export class SpaceService extends BaseContainerService {
                 return {space: await this.write(space, caller?.userId, changes), changed: true};
             }
             catch (e) {
-                if (!AppException.is(e, "SPACE_VERSION_MISMATCH") || attempt === SpaceService.BRIDGE_STATE_ATTEMPTS) {
+                // Three attempts, then a concurrent write's mismatch is passed on.
+                if (!AppException.is(e, "SPACE_VERSION_MISMATCH") || attempt === 3) {
                     throw e;
                 }
             }
@@ -661,7 +657,7 @@ export class SpaceService extends BaseContainerService {
         return space;
     }
     
-    /** Changes the rules `rules` names, merged over the stored ones; the others stay. */
+    /** Merges the named rules over the stored ones. */
     async updateRules(executor: Executor, id: types.space.SpaceId, rules: Partial<types.cloud.SpaceRules>) {
         if (Object.keys(rules).length === 0) {
             throw new AppException("INVALID_PARAMS", "no rule to change");

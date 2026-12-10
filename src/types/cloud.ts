@@ -313,8 +313,7 @@ export type SpaceRecipient = ({groupId: types.group.GroupId}|{userId: UserId; pu
 
 export type SpaceStatementOp = "create"|"add"|"remove"|"rotate";
 
-/** A recipient group as a space statement names it: the group epoch (and key) the space wraps to; its role is in
- *  `SpaceRosterGroup`. */
+/** A recipient group as a space statement names it: the group epoch (and key) the space wraps to. */
 export interface SpaceStatementGroup {
     groupId: types.group.GroupId;
     groupKeyVersion: number;
