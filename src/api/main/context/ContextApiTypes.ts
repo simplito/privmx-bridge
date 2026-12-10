@@ -827,9 +827,9 @@ export interface SpaceCreateModel {
     /** Statement 1, op `create`: signed by the caller, naming the recipients (not their roles), each group at its
      *  current epoch and key. */
     statement: types.cloud.SpaceStatement;
-    /** The space's rules (`types.cloud.SpaceRules`), all seven; when absent rotateKey `members` and the rest
-     *  `managers`. Kept and enforced by the bridge, not signed. */
-    rules?: types.cloud.SpaceRules;
+    /** The space's rules (`types.cloud.SpaceRules`), any of them; a rule not named takes its default (rotateKey
+     *  `members`, the rest `managers`). Kept and enforced by the bridge, not signed. */
+    rules?: types.cloud.SpaceRulesUpdate;
 }
 
 export interface SpaceGetStatementsModel {
@@ -969,11 +969,11 @@ export interface SpaceSetRolesModel {
     changes: types.cloud.SpaceRoleChange[];
 }
 
-/** Replaces a space's rules: bridge state, no statement and no new key version. Needs the `changeRules` rule. */
+/** Changes some of a space's rules: bridge state, no statement and no new key version. Needs the `changeRules` rule. */
 export interface SpaceUpdateRulesModel {
     id: types.space.SpaceId;
-    /** All seven. */
-    rules: types.cloud.SpaceRules;
+    /** The rules to change, at least one; those not named stay as they are. */
+    rules: types.cloud.SpaceRulesUpdate;
 }
 
 /** What a `spaceUpdated` event (channel `context/spaces/update`, and `space` for the backend) says changed. */
@@ -1110,8 +1110,8 @@ export interface IContextApi {
      */
     spaceSetRoles(model: SpaceSetRolesModel): Promise<types.core.OK>;
     /**
-     * Replaces the rules of a space. Not signed, no new key version. Needs the `changeRules` rule.
-     * @param model id of the space, the rules
+     * Changes the rules of a space it names, the others stay. Not signed, no new key version. Needs the `changeRules` rule.
+     * @param model id of the space, the rules to change (at least one)
      * @returns "OK"
      */
     spaceUpdateRules(model: SpaceUpdateRulesModel): Promise<types.core.OK>;

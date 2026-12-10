@@ -572,19 +572,21 @@ export class TypesValidator {
         this.containerPolicy = this.builder.addFields(this.containerWithoutItemPolicy, {
             item: this.builder.optional(this.itemPolicy),
         });
-        // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
         const who = this.builder.createEnum(["managers", "members", "nobody"]);
+        // Any subset of a space's rules, merged over the stored ones (or the defaults at creation); a misspelt or
+        // unknown rule is refused. Whether an update names any is the service's check.
         this.spaceRules = this.builder.createObject({
-            addGroupRecipients: who,
-            addUserRecipients: who,
-            removeRecipients: who,
-            changeRoles: who,
-            changeRules: who,
+            addGroupRecipients: this.builder.optional(who),
+            addUserRecipients: this.builder.optional(who),
+            removeRecipients: this.builder.optional(who),
+            changeRoles: this.builder.optional(who),
+            changeRules: this.builder.optional(who),
             // Never nobody: a key nobody may rotate stays stale for good.
-            rotateKey: this.builder.createEnum(["managers", "members"]),
-            editPublicMeta: who,
-            editPrivateMeta: who,
+            rotateKey: this.builder.optional(this.builder.createEnum(["managers", "members"])),
+            editPublicMeta: this.builder.optional(who),
+            editPrivateMeta: this.builder.optional(who),
         });
+        // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
         this.groupRules = this.builder.createObject({
             addMembers: who,
             removeMembers: who,

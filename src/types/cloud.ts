@@ -361,6 +361,9 @@ export interface SpaceRules {
     editPrivateMeta: GroupRuleWho;
 }
 
+/** Some of a space's rules: those named replace the stored ones (or the defaults at creation), the rest stay. */
+export type SpaceRulesUpdate = Partial<SpaceRules>;
+
 /**
  * One signed entry of a space's history. It names what the change does to the recipients as deltas, and binds
  * the whole roster after it by `rosterHash`. Every id appears at most once across a statement's group lists and

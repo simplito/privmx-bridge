@@ -76,8 +76,8 @@ export interface ChangeSpaceRolesModel {
 export interface ChangeSpaceRulesModel {
     /** Space's ID */
     spaceId: types.space.SpaceId;
-    /** The space's new rules, all seven */
-    rules: types.cloud.SpaceRules;
+    /** The rules to change, at least one; those not named stay as they are */
+    rules: types.cloud.SpaceRulesUpdate;
 }
 
 export interface SpaceCreatedEvent {
@@ -128,8 +128,9 @@ export interface ISpaceApi {
     changeRoles(model: ChangeSpaceRolesModel): Promise<types.core.OK>;
     
     /**
-    * Replaces the rules of a space, whatever the space's own rules say. Needs the `space:write` scope
-    * @param model Space's ID, the new rules
+    * Changes the rules of a space it names, whatever the space's own rules say; the others stay. Needs the
+    * `space:write` scope
+    * @param model Space's ID, the rules to change (at least one)
     * @returns "OK"
     */
     changeRules(model: ChangeSpaceRulesModel): Promise<types.core.OK>;

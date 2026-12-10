@@ -602,6 +602,16 @@ describe("a space's rules and roles are the bridge's", () => {
         await assert.rejects(service(closed, {userId: alice, role: "manager"}).created.updateRules({} as never, base.id, SpaceService.DEFAULT_RULES), denied);
     });
     
+    it("a rules update changes only the rules it names, in the space's compare-and-swap'd write; naming none is refused", async () => {
+        const stored = {...base, rules: {...SpaceService.DEFAULT_RULES, editPrivateMeta: "members"}} as db.space.Space;
+        const {created, writes} = service(stored, {userId: alice, role: "manager"});
+        const changed = await created.updateRules({} as never, base.id, {editPublicMeta: "nobody", rotateKey: "managers"});
+        assert.deepStrictEqual(writes[0].changes, {rules: {...SpaceService.DEFAULT_RULES, editPrivateMeta: "members", editPublicMeta: "nobody", rotateKey: "managers"}});
+        assert.deepStrictEqual(changed.rules, writes[0].changes.rules);
+        await assert.rejects(created.updateRules({} as never, base.id, {}), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
+        assert.strictEqual(writes.length, 1);
+    });
+    
     it("refuses any change of a space stored before statement version 3", async () => {
         const legacy = {...base, rules: undefined} as unknown as db.space.Space;
         const {created, writes} = service(legacy, {userId: alice, role: "manager"});

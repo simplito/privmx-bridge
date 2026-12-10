@@ -63,7 +63,7 @@ export const test = testApi("client", "space/", ManagementSpaceApi, new Manageme
     })).setResult("OK");
     call("changeRules", api => api.changeRules({
         spaceId: spaceId,
-        rules: {...space.rules!, editPublicMeta: "managers"},
+        rules: {editPublicMeta: "managers"},
     })).setResult("OK");
     call("deleteSpace", api => api.deleteSpace({
         spaceId: spaceId,

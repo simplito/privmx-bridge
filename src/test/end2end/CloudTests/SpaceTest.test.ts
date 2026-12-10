@@ -240,18 +240,21 @@ export class SpaceTests extends BaseTestSet {
         await shouldThrowErrorWithCode2(() => asBob.spaceUpdateRules({id: spaceId, rules: before.rules!}), "ACCESS_DENIED");
         await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceSetRoles({id: spaceId, changes: [{userId: me, role: "user"}]}), "SPACE_LAST_MANAGER");
         // Opened to members, bob may write the public metadata; nothing is signed, no key moves.
-        assert(await this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {...before.rules!, editPublicMeta: "members"}}) === "OK", "spaceUpdateRules did not return OK");
+        // A partial update: only editPublicMeta changes; naming no rule is refused.
+        assert(await this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {editPublicMeta: "members"}}) === "OK", "spaceUpdateRules did not return OK");
+        await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {}}), "INVALID_PARAMS");
         assert(await asBob.spaceUpdatePublicMeta({id: spaceId, meta: "by bob", version: 1}) === "OK", "bob may write the public metadata now");
         assert(await this.apis.contextApi.spaceSetRoles({id: spaceId, changes: [{groupId, role: "manager"}]}) === "OK", "spaceSetRoles did not return OK");
         const after = (await this.apis.contextApi.spaceGet({id: spaceId})).space;
         assert(after.groups[0].role === "manager" && after.seq === before.seq && after.keyVersion === before.keyVersion, "a role moved, and nothing signed or keyed");
+        assert(JSON.stringify(after.rules) === JSON.stringify({...before.rules, editPublicMeta: "members"}), `only the named rule changed: ${JSON.stringify(after.rules)}`);
         // Now a manager through the group, bob may change roles himself.
         assert(await asBob.spaceSetRoles({id: spaceId, changes: [{userId: me, role: "user"}]}) === "OK", "bob, a manager now, sets a role");
         await PromiseUtils.wait(1000);
         const kinds = this.received.filter(e => e.type === "spaceUpdated" && e.data.spaceId === spaceId).map(e => e.data.changeKind);
         assert(kinds.includes("rulesUpdated") && kinds.includes("rolesChanged"), `no rulesUpdated or rolesChanged event: ${JSON.stringify(kinds)}`);
         // A rotation can never be closed to everybody.
-        await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {...before.rules!, rotateKey: "nobody" as "members"}}), "INVALID_PARAMS");
+        await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {rotateKey: "nobody" as "members"}}), "INVALID_PARAMS");
     }
     
     @Test()

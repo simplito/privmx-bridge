@@ -428,7 +428,7 @@ export class SpaceService extends BaseContainerService {
             lastModificationDate: now,
             groups: groups,
             users: users,
-            rules: model.rules ?? SpaceService.DEFAULT_RULES,
+            rules: {...SpaceService.DEFAULT_RULES, ...model.rules},
             keyId: model.keyId,
             keyVersion: 1,
             keysPrunedBelow: 0,
@@ -632,14 +632,20 @@ export class SpaceService extends BaseContainerService {
         return changed;
     }
     
-    /** Replaces the space's rules: bridge state, as `setRoles`. A recipient needs the `changeRules` rule. */
-    async updateRules(executor: Executor, id: types.space.SpaceId, rules: types.cloud.SpaceRules) {
+    /**
+     * Changes the rules `rules` names, merged over the stored ones in the same compare-and-swap'd write, so a rule not
+     * named stays as it is: bridge state, as `setRoles`. A recipient needs the `changeRules` rule.
+     */
+    async updateRules(executor: Executor, id: types.space.SpaceId, rules: types.cloud.SpaceRulesUpdate) {
+        if (Object.keys(rules).length === 0) {
+            throw new AppException("INVALID_PARAMS", "no rule to change");
+        }
         const {space, caller} = await this.load(executor, id, "context/spaceUpdateRules");
         SpaceService.assertSupported(space);
         if (caller) {
             SpaceService.requireRules(space, caller.role, "changeRules");
         }
-        const changed = await this.write(space, caller?.userId, {rules});
+        const changed = await this.write(space, caller?.userId, {rules: {...space.rules, ...rules}});
         this.spaceNotificationService.sendUpdatedSpace(changed, "rulesUpdated");
         return changed;
     }

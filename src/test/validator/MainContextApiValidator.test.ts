@@ -775,3 +775,17 @@ it("ContextApiValidator: a space statement carries deltas and a rosterHash, neve
     expect(valid({...statement, removedUsers: [""]})).toBe(false);
     expect(valid({...statement, groups: [], users: []})).toBe(false);
 });
+
+it("a space's rules come as any subset of the eight: unknown or out-of-range rules are refused, rotateKey never nobody", () => {
+    const valid = (method: string, model: unknown) => Utils.try(() => validator().validate(method, model)).success;
+    const id = "ab".repeat(32);
+    expect(valid("spaceUpdateRules", {id, rules: {editPublicMeta: "members"}})).toBe(true);
+    expect(valid("spaceUpdateRules", {id, rules: {addGroupRecipients: "nobody", addUserRecipients: "members", removeRecipients: "managers", changeRoles: "managers",
+        changeRules: "nobody", rotateKey: "managers", editPublicMeta: "members", editPrivateMeta: "nobody"}})).toBe(true);
+    // Empty passes the shape; the service refuses it.
+    expect(valid("spaceUpdateRules", {id, rules: {}})).toBe(true);
+    expect(valid("spaceUpdateRules", {id, rules: {addRecipients: "managers"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id, rules: {rotateKey: "nobody"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id, rules: {editPublicMeta: "all"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id})).toBe(false);
+});
