@@ -1097,8 +1097,8 @@ export interface IContextApi {
      */
     spaceDelete(model: SpaceIdModel): Promise<types.core.OK>;
     /**
-     * Adds recipients, with the current version of the key wrapped for each. Needs the `addRecipients` rule (and
-     * `changeRoles` to add a manager).
+     * Adds recipients, with the current version of the key wrapped for each. Needs the `addGroupRecipients` rule to
+     * add a group, `addUserRecipients` to add a user (both for both), and `changeRoles` to add a manager.
      * @param model id of the space, the new recipients and their wraps
      * @returns "OK"
      */

@@ -233,7 +233,7 @@ export class SpaceTests extends BaseTestSet {
         const asBob = await this.apiOf(bob);
         await this.listenOn(`context/spaces/update|containerId=${spaceId}`);
         const before = (await this.apis.contextApi.spaceGet({id: spaceId})).space;
-        assert(JSON.stringify(before.rules) === JSON.stringify({addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
+        assert(JSON.stringify(before.rules) === JSON.stringify({addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
             changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"}), `default rules mismatch: ${JSON.stringify(before.rules)}`);
         // Bob reaches the space through the group, a user: the rules leave roles and rules to managers.
         await shouldThrowErrorWithCode2(() => asBob.spaceSetRoles({id: spaceId, changes: [{groupId, role: "manager"}]}), "ACCESS_DENIED");

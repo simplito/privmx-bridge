@@ -575,7 +575,8 @@ export class TypesValidator {
         // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
         const who = this.builder.createEnum(["managers", "members", "nobody"]);
         this.spaceRules = this.builder.createObject({
-            addRecipients: who,
+            addGroupRecipients: who,
+            addUserRecipients: who,
             removeRecipients: who,
             changeRoles: who,
             changeRules: who,

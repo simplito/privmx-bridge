@@ -339,11 +339,14 @@ export type SpaceRoleChange = ({groupId: types.group.GroupId}|{userId: UserId})&
 /**
  * A space's rules: who of its recipients may do what, kept and enforced by the bridge (not signed: no rule grants a
  * key). `members` is any recipient, directly or through a recipient group; `managers` a recipient whose role, its own
- * or a group's it acts through, is manager. Deleting the space is a manager's, with no rule.
+ * or a group's it acts through, is manager; `nobody` nobody, managers included. Deleting the space is a manager's,
+ * with no rule; creating it is not gated by them (the creator picks the first recipients).
  */
 export interface SpaceRules {
-    /** Who may add recipients (a manager also needs `changeRoles`) */
-    addRecipients: GroupRuleWho;
+    /** Who may add recipient groups (a manager group also needs `changeRoles`) */
+    addGroupRecipients: GroupRuleWho;
+    /** Who may add recipient users (a manager also needs `changeRoles`) */
+    addUserRecipients: GroupRuleWho;
     /** Who may remove recipients (a manager also needs `changeRoles`) */
     removeRecipients: GroupRuleWho;
     /** Who may change recipients' roles */

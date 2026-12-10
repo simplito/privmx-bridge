@@ -61,7 +61,7 @@ it("serves a space without its keys and private metadata", () => {
     const space = {
         id: "s", contextId: "c", creator: alice, createDate: 1, lastModifier: alice, lastModificationDate: 2,
         groups: [{groupId: "g", role: "user", groupKeyVersion: 2, groupPubKey: "G"}], users: [{userId: alice, pubKey: "A", role: "manager"}], keyId: "k", keyVersion: 3,
-        rules: {addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"},
+        rules: {addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"},
         publicMeta: "pub", privateMeta: "priv", publicMetaVersion: 1, privateMetaVersion: 1, version: 5, clientResourceId: "r",
     } as unknown as db.space.Space;
     const converted = ManagementSpaceApi.convertSpace({space, keys: [{} as db.space.SpaceKey], keyIsStale: true});

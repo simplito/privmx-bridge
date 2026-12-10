@@ -559,13 +559,13 @@ describe("a space's rules and roles are the bridge's", () => {
     const denied = (e: unknown) => AppException.is(e, "ACCESS_DENIED");
     
     it("rules: managers is a manager, members any recipient, nobody nobody", () => {
-        const rules = {...SpaceService.DEFAULT_RULES, addRecipients: "members", removeRecipients: "nobody"} as const;
-        SpaceService.requireRules({rules}, "user", "addRecipients", "rotateKey");
+        const rules = {...SpaceService.DEFAULT_RULES, addUserRecipients: "members", removeRecipients: "nobody"} as const;
+        SpaceService.requireRules({rules}, "user", "addUserRecipients", "rotateKey");
         SpaceService.requireRules({rules}, "manager", "changeRoles", "editPublicMeta");
         assert.throws(() => SpaceService.requireRules({rules}, "user", "changeRoles"), denied);
         assert.throws(() => SpaceService.requireRules({rules}, "manager", "removeRecipients"), denied);
         // The defaults are what a space allowed before it had rules: any recipient rotates, a manager does the rest.
-        assert.deepStrictEqual(SpaceService.DEFAULT_RULES, {addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
+        assert.deepStrictEqual(SpaceService.DEFAULT_RULES, {addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
             changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"});
     });
     
@@ -612,8 +612,28 @@ describe("a space's rules and roles are the bridge's", () => {
         assert.deepStrictEqual(writes, []);
     });
     
+    it("adding a group takes addGroupRecipients, a user addUserRecipients, both kinds both; nobody refuses a manager too", async () => {
+        const add = (created: SpaceService, recipients: types.cloud.SpaceRecipient[]) => created.addRecipients({} as never, {id: base.id, recipients, keys: [],
+            statement: {} as types.cloud.SpaceStatement});
+        const groupR = {groupId: g2, role: "user" as const};
+        const userR = {userId: "carol" as types.cloud.UserId, pubKey: pub, role: "user" as const};
+        const noGroups = service({...base, rules: {...SpaceService.DEFAULT_RULES, addGroupRecipients: "nobody"}} as db.space.Space, {userId: alice, role: "manager"});
+        await assert.rejects(add(noGroups.created, [groupR]), denied);
+        await assert.rejects(add(noGroups.created, [userR, groupR]), denied, "a mixed request needs both rules");
+        const noUsers = service({...base, rules: {...SpaceService.DEFAULT_RULES, addUserRecipients: "nobody"}} as db.space.Space, {userId: alice, role: "manager"});
+        await assert.rejects(add(noUsers.created, [userR]), denied);
+        await assert.rejects(add(noUsers.created, [groupR, userR]), denied, "a mixed request needs both rules");
+        // Users open to members, groups not: a plain recipient adds a user, not a group, and not both.
+        const users = service({...base, rules: {...SpaceService.DEFAULT_RULES, addUserRecipients: "members"}} as db.space.Space, {userId: bob, role: "user"});
+        await assert.rejects(add(users.created, [groupR]), denied);
+        await assert.rejects(add(users.created, [userR, groupR]), denied);
+        // Past the rules a call goes on to its recipients (here: no space repository to resolve them with).
+        await assert.rejects(add(users.created, [userR]), (e: unknown) => !denied(e));
+        assert.deepStrictEqual([noGroups.writes, noUsers.writes, users.writes], [[], [], []]);
+    });
+    
     it("each change takes its rule: metadata, adding a manager, removing one", async () => {
-        const open = {...base, publicMetaVersion: 1, rules: {...SpaceService.DEFAULT_RULES, editPublicMeta: "members", addRecipients: "members", removeRecipients: "members"}} as unknown as db.space.Space;
+        const open = {...base, publicMetaVersion: 1, rules: {...SpaceService.DEFAULT_RULES, editPublicMeta: "members", addUserRecipients: "members", removeRecipients: "members"}} as unknown as db.space.Space;
         const {created, writes} = service(open, {userId: bob, role: "user"});
         await created.updateMeta({} as never, {id: base.id, meta: "AA==" as types.space.SpaceData, version: 1}, "publicMeta");
         assert.strictEqual(writes.length, 1);

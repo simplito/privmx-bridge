@@ -69,7 +69,7 @@ export class SpaceService extends BaseContainerService {
     
     /** The rules of a space created without any: what a space allowed before it had rules. */
     static readonly DEFAULT_RULES: types.cloud.SpaceRules = Object.freeze({
-        addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers",
+        addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers",
         rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers",
     });
     
@@ -457,9 +457,11 @@ export class SpaceService extends BaseContainerService {
     }
     
     async addRecipients(cloudUser: CloudUser, model: SpaceAddRecipientsModel) {
-        // Handing out the manager role takes changeRoles too.
+        // Each kind of recipient added takes its own rule; handing out the manager role takes changeRoles too.
         const {space, user} = await this.getForChange(cloudUser, model.id, "context/spaceAddRecipients",
-            "addRecipients", ...(model.recipients.some(r => r.role === "manager") ? ["changeRoles" as const] : []));
+            ...(model.recipients.some(r => "groupId" in r) ? ["addGroupRecipients" as const] : []),
+            ...(model.recipients.some(r => "userId" in r) ? ["addUserRecipients" as const] : []),
+            ...(model.recipients.some(r => r.role === "manager") ? ["changeRoles" as const] : []));
         const {groups, users, groupEpochs} = await this.resolveRecipients(space.contextId, model.recipients);
         if (groups.some(g => space.groups.some(x => x.groupId === g.groupId)) || users.some(u => space.users.some(x => x.userId === u.userId))) {
             throw new AppException("INVALID_PARAMS", "a recipient is already in the space");
