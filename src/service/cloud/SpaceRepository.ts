@@ -55,7 +55,9 @@ export class SpaceRepository {
     
     /** @param onlyFor narrows to the spaces this user is a recipient of, directly or through one of the groups. */
     async getPage(contextId: types.context.ContextId, listParams: types.core.ListModel, sortBy: keyof db.space.Space, onlyFor?: {userId: types.cloud.UserId, groupIds: types.group.GroupId[]}) {
-        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query)] : [];
+        // `publicMetaObject` is the space's own field and always the one in force: a write sets it beside the
+        // bytes it was decoded from, or to null when they are not a JSON object — and then nothing matches it.
+        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, "publicMetaObject")] : [];
         // In the same `$match` as `contextId`, so no query from `listParams` can widen it back.
         const match = onlyFor === undefined
             ? {contextId: contextId}

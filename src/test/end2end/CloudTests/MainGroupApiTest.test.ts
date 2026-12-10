@@ -22,6 +22,13 @@ import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement"
 const groupIdentity = ECUtils.generateKeyPair();
 const groupPubKey = groupIdentity.pub58 as unknown as types.cloud.GroupPubKey;
 
+/** Public metadata as an endpoint sends it: the signed bytes, once. The bridge decodes them to filter on. */
+function publicMetaNamed(name: string) {
+    return {
+        publicMeta: Buffer.from(JSON.stringify({name: name})).toString("base64"),
+    } as unknown as types.group.GroupData;
+}
+
 export class GroupApiTests extends BaseTestSet {
     
     private groupId?: types.group.GroupId;
@@ -37,6 +44,11 @@ export class GroupApiTests extends BaseTestSet {
     async shouldListOnlyTheRequestedGroupIds() {
         await this.createGroup();
         await this.listGroupsByIdAndVerify();
+    }
+    
+    @Test()
+    async shouldListGroupsMatchingAQueryOnTheirCurrentPublicMeta() {
+        await this.listGroupsByPublicMetaAndVerify();
     }
     
     @Test()
@@ -87,7 +99,7 @@ export class GroupApiTests extends BaseTestSet {
         this.groupId = await this.createGroupIn(testData.contextId);
     }
     
-    private async createGroupIn(contextId: types.context.ContextId): Promise<types.group.GroupId> {
+    private async createGroupIn(contextId: types.context.ContextId, publicMeta: types.group.GroupData = "PUB" as types.group.GroupData): Promise<types.group.GroupId> {
         const users = [testData.userId];
         const managers = [testData.userId];
         const tree = buildTree(users, 1);
@@ -100,7 +112,7 @@ export class GroupApiTests extends BaseTestSet {
             users: users,
             managers: managers,
             data: "AAAA" as types.group.GroupData,
-            publicMeta: "PUB" as types.group.GroupData,
+            publicMeta: publicMeta,
             privateMeta: "PRIV" as types.group.GroupData,
             keyId: testData.keyId,
             tree: tree,
@@ -165,6 +177,55 @@ export class GroupApiTests extends BaseTestSet {
         // Unfiltered, the context still serves its own group and nothing from the other one.
         const all = await this.apis.contextApi.groupList({contextId: testData.contextId, limit: 10, skip: 0, sortOrder: "asc"});
         assert(all.count === 1 && all.groups[0].id === mine, `expected 1 group unfiltered, got ${all.count}`);
+    }
+    
+    /**
+     * `groupList` filtered by a field of the public metadata — what an application searching for a group by name
+     * sends. The plane lives in its own collection, so the test's point is that the listing matches against the
+     * entry in force: a renamed group answers to its new name and to nothing else.
+     */
+    private async listGroupsByPublicMetaAndVerify() {
+        const team = await this.createGroupIn(testData.contextId, publicMetaNamed("Team"));
+        const other = await this.createGroupIn(testData.contextId, publicMetaNamed("Other"));
+        const named = async (name: string) => (await this.apis.contextApi.groupList({
+            contextId: testData.contextId,
+            limit: 10,
+            skip: 0,
+            sortOrder: "asc",
+            query: {name: name},
+        })).groups.map(group => group.id);
+        assert(JSON.stringify(await named("Team")) === JSON.stringify([team]), "a query on public meta must serve the group that holds it");
+        assert(JSON.stringify(await named("Other")) === JSON.stringify([other]), "and only that one");
+        assert((await named("Nobody")).length === 0, "a name no group holds serves nothing");
+        
+        const renamed = await this.apis.contextApi.groupUpdatePublicMeta({
+            id: team,
+            data: publicMetaNamed("Renamed"),
+            keyId: testData.keyId,
+            version: 1 as types.group.GroupVersion,
+        });
+        assert(renamed === "OK", "groupUpdatePublicMeta did not return OK");
+        assert((await named("Team")).length === 0, "a renamed group must not answer to the name it no longer holds");
+        assert(JSON.stringify(await named("Renamed")) === JSON.stringify([team]), "a renamed group answers to its new name");
+        
+        // An endpoint from before the bridge decoded the plane itself still sends a copy beside the bytes. It is
+        // not what the listing matches, so it cannot put a group under a name its bytes do not hold.
+        await this.createGroupIn(testData.contextId, {
+            publicMeta: Buffer.from("plain").toString("base64"),
+            publicMetaObject: {name: "Renamed"},
+        } as unknown as types.group.GroupData);
+        assert(JSON.stringify(await named("Renamed")) === JSON.stringify([team]), "a copy sent beside the bytes must not answer for them");
+        assert((await named("plain")).length === 0, "and a group whose plane is not JSON answers no such query");
+        
+        // A query over the group document's own fields is unaffected by the join the metadata query brings in.
+        const byId = await this.apis.contextApi.groupList({
+            contextId: testData.contextId,
+            limit: 10,
+            skip: 0,
+            sortOrder: "asc",
+            query: {"#id": {$in: [other]}},
+        });
+        assert(byId.count === 1 && byId.groups[0].id === other, "a '#' query must keep working");
     }
     
     private async updateGroup() {

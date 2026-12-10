@@ -58,6 +58,8 @@ interface Twist {
     signed?: (st: Statement) => void;
 }
 const b64 = (text: string) => Buffer.from(text).toString("base64") as types.core.Base64;
+/** Public metadata as an endpoint sends it: the bytes, once. A JSON object is what the bridge can filter on. */
+const publicMetaNamed = (name: string) => b64(JSON.stringify({name: name})) as types.space.SpaceData;
 /** A rung's data: a label, zero-padded to the 60 bytes of a sealed key (iv, ciphertext, tag); not a sealed key. */
 const rungData = (label: string) => Buffer.concat([Buffer.from(label), Buffer.alloc(60)]).subarray(0, 60).toString("base64") as types.core.Base64;
 
@@ -97,6 +99,88 @@ export class SpaceTests extends BaseTestSet {
         const carols = await outsider.spaceList({contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc"});
         assert(!carols.spaces.some(s => s.id === hidden), "a space lists only for its recipients");
         await shouldThrowErrorWithCode2(async () => this.apis.contextApi.spaceGet({id: "00".repeat(32) as types.space.SpaceId}), "SPACE_DOES_NOT_EXIST");
+    }
+    
+    @Test()
+    async shouldListSpacesMatchingAQueryOnTheirCurrentPublicMeta() {
+        const mine: Recipient[] = [{userId: me, pubKey: myPub, role: "manager"}];
+        const crm = await this.createSpace(mine, undefined, {}, me, publicMetaNamed("crm"));
+        const docs = await this.createSpace(mine, undefined, {}, me, publicMetaNamed("docs"));
+        // Public metadata that is not a JSON object: there is no object to match, and the space answers no query.
+        const plain = await this.createSpace(mine);
+        const named = async (name: string) => (await this.apis.contextApi.spaceList({
+            contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc", query: {name: name},
+        })).spaces.map(space => space.id);
+        assert(JSON.stringify(await named("crm")) === JSON.stringify([crm]), "a query on public meta must serve the space that holds it");
+        assert(JSON.stringify(await named("docs")) === JSON.stringify([docs]), "and only that one");
+        assert((await named("plain")).length === 0, "a name no space holds serves nothing");
+        
+        // The plane is written over, so a renamed space answers to its new name and to nothing else.
+        assert(await this.apis.contextApi.spaceUpdatePublicMeta({id: crm, meta: publicMetaNamed("sales"), version: 1}) === "OK", "spaceUpdatePublicMeta did not return OK");
+        assert((await named("crm")).length === 0, "a renamed space must not answer to the name it no longer holds");
+        assert(JSON.stringify(await named("sales")) === JSON.stringify([crm]), "a renamed space answers to its new name");
+        
+        // Written over with bytes that are not JSON: nothing left to decode, and the space drops out.
+        assert(await this.apis.contextApi.spaceUpdatePublicMeta({id: crm, meta: b64("plain"), version: 2}) === "OK", "spaceUpdatePublicMeta did not return OK");
+        assert((await named("sales")).length === 0, "a space whose public meta stops being JSON stops answering");
+        
+        // Sorted, not in listing order: the three are created in one go and sort by a `createDate` that may tie.
+        const all = await this.apis.contextApi.spaceList({contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc"});
+        assert(JSON.stringify(all.spaces.map(s => s.id).sort()) === JSON.stringify([crm, docs, plain].sort()), "unfiltered, every space is still listed");
+        const byCreator = await this.apis.contextApi.spaceList({
+            contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc", query: {"#creator": me},
+        });
+        assert(byCreator.spaces.length === 3, "a '#' query must keep working");
+    }
+    
+    /**
+     * JSON that is not an object has no fields to address, so it is indexed as nothing rather than as itself —
+     * and the bytes a reader gets back are the bytes that were sent, whatever shape they took.
+     */
+    @Test()
+    async shouldIndexOnlyPublicMetaThatIsAJsonObject() {
+        const mine: Recipient[] = [{userId: me, pubKey: myPub, role: "manager"}];
+        const list = async (query: types.core.Query) => (await this.apis.contextApi.spaceList({
+            contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc", query: query,
+        })).spaces;
+        for (const meta of [JSON.stringify([{name: "crm"}]), JSON.stringify("crm"), JSON.stringify(7), "{not json"]) {
+            const id = await this.createSpace(mine, undefined, {}, me, b64(meta) as types.space.SpaceData);
+            assert((await list({name: "crm"})).length === 0, `'${meta}' must not be indexed`);
+            // Mongo reads a missing path as null, so this is the one query such a space could still answer.
+            assert((await list({name: null})).length === 0, `'${meta}' must not answer a query for a null field either`);
+            assert((await this.apis.contextApi.spaceGet({id: id})).space.publicMeta === b64(meta), "the bytes are served back unchanged");
+        }
+        const held = await this.createSpace(mine, undefined, {}, me, b64(JSON.stringify({name: null})) as types.space.SpaceData);
+        assert(JSON.stringify((await list({name: null})).map(space => space.id)) === JSON.stringify([held]), "a space that holds a null field answers for it");
+    }
+    
+    /**
+     * Metadata nested past what Mongo stores: the queryable copy is the bridge's own, so a plane it cannot index
+     * has to be taken and left unindexed rather than reaching the database and failing the write there.
+     */
+    @Test()
+    async shouldTakePublicMetaNestedPastWhatMongoStores() {
+        const mine: Recipient[] = [{userId: me, pubKey: myPub, role: "manager"}];
+        // Deeper than Mongo's 100-level limit, and well inside the 64 KiB a public plane may be. `name` sits at
+        // the top, so the plane would be filterable on it were the depth below it not what stops the indexing.
+        let deep: unknown = 1;
+        for (let i = 0; i < 400; i++) {
+            deep = {a: deep};
+        }
+        const meta = b64(JSON.stringify({name: "crm", deep: deep})) as types.space.SpaceData;
+        const id = await this.createSpace(mine, undefined, {}, me, meta);
+        assert((await this.apis.contextApi.spaceGet({id: id})).space.publicMeta === meta, "the bytes are stored and served back whole");
+        const found = await this.apis.contextApi.spaceList({
+            contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc", query: {name: "crm"},
+        });
+        assert(found.spaces.every(space => space.id !== id), "and the plane is indexed as nothing, so no query reaches it");
+        
+        // The same update path, on a space that was filterable a moment ago: it drops out rather than failing.
+        assert(await this.apis.contextApi.spaceUpdatePublicMeta({id: id, meta: publicMetaNamed("shallow"), version: 1}) === "OK");
+        assert((await this.apis.contextApi.spaceList({
+            contextId: testData.contextId, skip: 0, limit: 100, sortOrder: "asc", query: {name: "shallow"},
+        })).spaces.length === 1, "a plane that becomes shallow enough starts answering");
+        assert(await this.apis.contextApi.spaceUpdatePublicMeta({id: id, meta: meta, version: 2}) === "OK", "and one that stops being indexable is still accepted");
     }
     
     @Test()
@@ -484,7 +568,7 @@ export class SpaceTests extends BaseTestSet {
         }));
     }
     
-    private async createSpace(recipients: Recipient[], resourceId = this.helpers.generateResourceId(), twist: Twist = {}, as = me) {
+    private async createSpace(recipients: Recipient[], resourceId = this.helpers.generateResourceId(), twist: Twist = {}, as = me, publicMeta: types.space.SpaceData = "public") {
         const api = as === me ? this.apis.contextApi : await this.apiOf(as);
         const roster = this.stateOf(recipients);
         const res = await api.spaceCreate({
@@ -493,7 +577,7 @@ export class SpaceTests extends BaseTestSet {
             recipients: recipients,
             keyId: "space-key-1" as types.core.KeyId,
             keys: this.keysFor(recipients, 1),
-            publicMeta: "public",
+            publicMeta: publicMeta,
             privateMeta: "private",
             statement: this.sign(createStatement(testData.contextId, resourceId, roster, as, identities[as].pub58 as types.cloud.UserPubKey, this.commit()), twist, roster),
         });

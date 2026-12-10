@@ -227,6 +227,10 @@ export namespace space {
         /** The last signed statement: its `rosterHash` binds `groups` and `users`, its `keyVersion` is this one. Earlier ones live in `spaceStatement`. */
         statement: types.cloud.SpaceStatement;
         publicMeta: types.space.SpaceData;
+        /** `publicMeta` decoded, when its bytes are a JSON object: what `spaceList` filters on. `null` when they
+         *  are not. Absent only on a space written by a development build from before the field, which no release
+         *  has: spaces ship with it, so there is nothing to backfill. Neither answers a query over its fields. */
+        publicMetaObject?: types.space.SpaceData;
         privateMeta: types.space.SpaceData;
         publicMetaVersion: number;
         privateMetaVersion: number;
@@ -463,9 +467,15 @@ export namespace group {
         author: types.cloud.UserId;
     }
     
-    /** One public-metadata entry, written only by `groupUpdatePublicMeta`. Lives in `groupPublicMetaEntry`. */
+    /** One public-metadata entry, written by `groupCreate` and `groupUpdatePublicMeta`, each in the transaction
+     *  that writes the group document. Lives in `groupPublicMetaEntry`, and is what `groupList` filters on. */
     export interface GroupPublicMetaEntry extends GroupMetaEntryFields {
         id: GroupPublicMetaEntryId;
+        /** The bytes in `data.publicMeta` decoded, when they are a JSON object: what `groupList` filters on, and
+         *  `null` when there is nothing to index. Written by `writePublicMetaEntry` from the entry it stores and
+         *  never by a caller, so the copy is the bridge's own and cannot disagree with the bytes it was taken
+         *  from. Absent on an entry written before `Migration080GroupPublicMetaObject` backfilled it. */
+        publicMetaObject?: types.group.GroupData;
     }
     
     /** One private-metadata entry, written only by `groupUpdatePrivateMeta`. Lives in `groupPrivateMetaEntry`. */

@@ -40,7 +40,7 @@ export class StoreFileRepository {
     }
     
     async getPageByStore(storeId: types.store.StoreId, listParams: types.core.ListModel, sortBy: keyof db.store.StoreFile) {
-        return this.repository.matchWithUpdates({storeId: storeId}, listParams, sortBy, "meta");
+        return this.repository.matchWithUpdates({storeId: storeId}, listParams, sortBy, "meta.publicMetaObject");
     }
     
     async getPageByStoreAndUser(storeId: types.store.StoreId, userId: types.cloud.UserId, listParams: types.core.ListModel, sortBy: keyof db.store.StoreFile) {
@@ -54,7 +54,7 @@ export class StoreFileRepository {
                 },
             ],
         };
-        return this.repository.matchWithUpdates(match, listParams, sortBy, "meta");
+        return this.repository.matchWithUpdates(match, listParams, sortBy, "meta.publicMetaObject");
     }
     
     async getPageByStore2(storeId: types.store.StoreId, listParams: types.core.ListModel2<types.store.StoreFileId>) {
