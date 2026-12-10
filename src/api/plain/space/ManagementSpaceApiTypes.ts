@@ -28,9 +28,8 @@ export interface Space {
     groups: types.cloud.SpaceRosterGroup[];
     /** Users the space's key is wrapped for, and their roles */
     users: types.cloud.SpaceRosterUser[];
-    /** The space's rules: who of its recipients may do what (see `types.cloud.SpaceRules`); absent for a space stored
-     *  before statement version 3 */
-    rules?: types.cloud.SpaceRules;
+    /** The space's rules: who of its recipients may do what (see `types.cloud.SpaceRules`) */
+    rules: types.cloud.SpaceRules;
     /** Current version of the space's key: what a write has to have been made under */
     keyVersion: number;
     /** True when a recipient group has moved past the epoch the current key was wrapped to */
@@ -69,7 +68,7 @@ export interface DeleteSpaceModel {
 export interface ChangeSpaceRolesModel {
     /** Space's ID */
     spaceId: types.space.SpaceId;
-    /** Recipients ({groupId} or {userId}) with their new roles, each at most once, at least one of them changing */
+    /** Recipients ({groupId} or {userId}) with their new roles, each at most once; when none changes, nothing is written */
     changes: types.cloud.SpaceRoleChange[];
 }
 
@@ -77,7 +76,7 @@ export interface ChangeSpaceRulesModel {
     /** Space's ID */
     spaceId: types.space.SpaceId;
     /** The rules to change, at least one; those not named stay as they are */
-    rules: types.cloud.SpaceRulesUpdate;
+    rules: Partial<types.cloud.SpaceRules>;
 }
 
 export interface SpaceCreatedEvent {

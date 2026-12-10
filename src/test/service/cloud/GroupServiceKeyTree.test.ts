@@ -201,7 +201,7 @@ function createGroupService(group: TreeGroup = treeBackedGroup(), options: {rate
     mock(groupRepository, "removeMembersWithTransition", applied as never);
     mock(groupRepository, "selfUpdateWithTransition", (async () => !options.casMiss) as never);
     mock(groupRepository, "generateNewGroupKey", (async () => ({...group, keyVersion: group.keyVersion + 1})) as never);
-    mock(groupRepository, "setRules", (async (g: db.group.Group, policy: types.cloud.GroupRules) => ({...g, policy})) as never);
+    mock(groupRepository, "setBridgeState", (async (g: db.group.Group, changes: Partial<db.group.Group>) => ({...g, ...changes})) as never);
     // A commit is checked against every node record of the group.
     mock(groupRepository.state, "getNodes", (async () => group.tree.nodes) as never);
     mock(groupRepository.state, "getTreeCommitsAt", (async (_id: types.group.GroupId, seqs: number[]) => seqs
@@ -1478,18 +1478,27 @@ it("a rules change stores the rules alone: no statement, no counter, and a polic
     const group = treeBackedGroup();
     const {groupService, groupRepository, groupNotificationService} = createGroupService(group);
     const updated = await groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES);
-    hasOneCall(groupRepository.setRules);
-    const [, policy, modifier] = groupRepository.setRules.mock.calls[0];
-    assert.deepStrictEqual([policy, modifier], [OTHER_RULES, janek]);
+    hasOneCall(groupRepository.setBridgeState);
+    const [, changes, modifier] = groupRepository.setBridgeState.mock.calls[0];
+    assert.deepStrictEqual([changes, modifier], [{policy: OTHER_RULES}, janek]);
     assert.deepStrictEqual([updated.treeCommitSeq, updated.rosterVersion, updated.keyVersion], [group.treeCommitSeq, group.rosterVersion, group.keyVersion]);
     assert.strictEqual(groupNotificationService.sendUpdatedGroup.mock.calls[0][2], "policyUpdated");
+});
+
+it("a rules change names some rules: those are merged over the stored ones, the rest stay; naming none is refused", async () => {
+    const group = treeBackedGroup({policy: {...CommitStatement.DEFAULT_RULES, editPrivateMeta: "members"}});
+    const {groupService, groupRepository} = createGroupService(group);
+    await groupService.updatePolicy(janekCloudUser, groupId, {addMembers: "nobody"});
+    assert.deepStrictEqual(groupRepository.setBridgeState.mock.calls[0][1], {policy: {...CommitStatement.DEFAULT_RULES, editPrivateMeta: "members", addMembers: "nobody"}});
+    await expectFailure("INVALID_PARAMS", () => groupService.updatePolicy(janekCloudUser, groupId, {}));
+    hasOneCall(groupRepository.setBridgeState);
 });
 
 it("SECURITY: a rules change by a member without changeRules is refused", async () => {
     const group = treeBackedGroup();
     const {groupService, groupRepository} = createGroupService(group);
     await expectFailure("ACCESS_DENIED", () => groupService.updatePolicy(aliceCloudUser, groupId, {...CommitStatement.DEFAULT_RULES, changeRules: "members"}));
-    hasNoCalls(groupRepository.setRules);
+    hasNoCalls(groupRepository.setBridgeState);
 });
 
 it("SECURITY: a rules change takes effect for the next commit, whose statement does not name the rules", async () => {
@@ -1533,6 +1542,10 @@ it("no commit is accepted on a group whose latest statement still signs roles an
     await unsupported(() => groupService.removeMembers(janekCloudUser, models.remove));
     await unsupported(() => groupService.selfUpdate(janekCloudUser, models.selfUpdate));
     await unsupported(() => groupService.generateNewGroupKey(janekCloudUser, models.rotate));
+    // Nor a change of roles or rules: the group has to be recreated.
+    await unsupported(() => groupService.setRoles(janekCloudUser, groupId, [{userId: bob, role: "manager"}]));
+    await unsupported(() => groupService.updatePolicy(janekCloudUser, groupId, {addMembers: "members"}));
+    hasNoCalls(groupRepository.setBridgeState);
 });
 
 it("a commit reads the latest statement once", async () => {
@@ -1983,7 +1996,7 @@ it("SECURITY: the context's update vetoes the roster, reseat and metadata rules;
     await expectFailure("ACCESS_DENIED", () => update.groupService.reseatMembers(janekCloudUser, removalModel(update.group, 2)));
     await expectFailure("ACCESS_DENIED", () => update.groupService.removeMembers(janekCloudUser, removalModel(update.group, 2)));
     await update.groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES);
-    hasOneCall(update.groupRepository.setRules);
+    hasOneCall(update.groupRepository.setBridgeState);
     
     const updatePolicy = createGroupService(treeBackedGroup(), {contextPolicy: {group: {updatePolicy: "none"}}});
     await expectFailure("ACCESS_DENIED", () => updatePolicy.groupService.updatePolicy(janekCloudUser, groupId, OTHER_RULES));
@@ -2022,5 +2035,5 @@ it("a group stored by Bridge 3.1.0 is refused with GROUP_RULES_UNSUPPORTED on ev
     hasNoCalls(groupRepository.addMembersWithTransition);
     hasNoCalls(groupRepository.removeMembersWithTransition);
     hasNoCalls(groupRepository.generateNewGroupKey);
-    hasNoCalls(groupRepository.setRules);
+    hasNoCalls(groupRepository.setBridgeState);
 });

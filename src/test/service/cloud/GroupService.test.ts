@@ -188,8 +188,7 @@ function createGroupService(groupReferenced = false, contextPolicy: types.contex
     mock(groupRepository, "createGroup", async () => group);
     mock(groupRepository, "updatePublicMeta", async () => group);
     mock(groupRepository, "updatePrivateMeta", async () => group);
-    mock(groupRepository, "setRules", (async (old: db.group.Group, policy: types.cloud.GroupRules) => ({...old, policy})) as never);
-    mock(groupRepository, "setRoles", (async (old: db.group.Group, users: types.cloud.UserId[], managers: types.cloud.UserId[]) => ({...old, users, managers})) as never);
+    mock(groupRepository, "setBridgeState", (async (old: db.group.Group, changes: Partial<db.group.Group>) => ({...old, ...changes})) as never);
     mock(groupRepository, "deleteGroup", async () => {});
     mock(groupRepository, "getPage", async () => ({list: [group], count: 1}));
     // Phase 2 (epochs/CAS): default mocks — success path.
@@ -267,7 +266,7 @@ it("SECURITY: creating a group visible to the context takes the changeVisibility
     }
     const allowed = createGroupService();
     mock(allowed.groupRepository, "createGroup", async () => group);
-    mock(allowed.groupRepository, "setVisibility", async () => true);
+    mock(allowed.groupRepository, "setVisibility", async () => {});
     await create(allowed, CommitStatement.DEFAULT_RULES);
     // In the inserted document, no second write.
     hasOneCall(allowed.groupRepository.createGroup);
@@ -416,7 +415,7 @@ it("a metadata update must use the current epoch's key", async () => {
 it("Should update the policy without touching either metadata plane", async () => {
     const {groupService, groupRepository, groupNotificationService} = createGroupService();
     await groupService.updatePolicy(janekCloudUser, groupId, rules({addMembers: "members"}));
-    hasOneCall(groupRepository.setRules);
+    hasOneCall(groupRepository.setBridgeState);
     hasNoCalls(groupRepository.updatePublicMeta);
     hasNoCalls(groupRepository.updatePrivateMeta);
     hasOneCall(groupNotificationService.sendUpdatedGroup);
@@ -480,9 +479,9 @@ it("a policy write rotates nothing and signs nothing: rules are the bridge's sta
     await groupService.updatePolicy(janekCloudUser, groupId, rules({addMembers: "members"}));
     hasNoCalls(groupRepository.casRotate);
     hasNoCalls(groupRepository.generateNewGroupKey);
-    const [oldGroup, stored, modifier] = groupRepository.setRules.mock.calls[0];
+    const [oldGroup, stored, modifier] = groupRepository.setBridgeState.mock.calls[0];
     assert.strictEqual(oldGroup.keyVersion, 1);
-    assert.deepStrictEqual(stored, rules({addMembers: "members"}));
+    assert.deepStrictEqual(stored, {policy: rules({addMembers: "members"})});
     assert.strictEqual(modifier, janek);
 });
 
@@ -671,64 +670,51 @@ it("the context policy still denies (deny-only veto)", async () => {
     hasNoCalls(rotate.groupRepository.generateNewGroupKey);
     const rulesVeto = createGroupService(false, {group: {updatePolicy: "none"}});
     await expectRefusal("ACCESS_DENIED", () => rulesVeto.groupService.updatePolicy(janekCloudUser, groupId, CommitStatement.DEFAULT_RULES));
-    hasNoCalls(rulesVeto.groupRepository.setRules);
+    hasNoCalls(rulesVeto.groupRepository.setBridgeState);
 });
 
 it("SECURITY: updatePolicy follows the group's changeRules rule, not a context's nor another rule", async () => {
     const widened = createGroupService(false, {group: {updatePolicy: "user", update: "all"}});
     await expectRefusal("ACCESS_DENIED", () => widened.groupService.updatePolicy(aliceCloudUser, groupId, CommitStatement.DEFAULT_RULES));
-    hasNoCalls(widened.groupRepository.setRules);
+    hasNoCalls(widened.groupRepository.setBridgeState);
     const others = rules({addMembers: "members", removeMembers: "members", changeRoles: "members", editPublicMeta: "members"});
     const otherRules = createGroupService(false, {}, others);
     await expectRefusal("ACCESS_DENIED", () => otherRules.groupService.updatePolicy(aliceCloudUser, groupId, others));
-    hasNoCalls(otherRules.groupRepository.setRules);
+    hasNoCalls(otherRules.groupRepository.setBridgeState);
     const open = rules({changeRules: "members"});
     const allowed = createGroupService(false, {}, open);
     await allowed.groupService.updatePolicy(aliceCloudUser, groupId, open);
-    hasOneCall(allowed.groupRepository.setRules);
+    hasOneCall(allowed.groupRepository.setBridgeState);
 });
 
 it("SECURITY: the application's backend sets rules and roles whatever the group's rules say", async () => {
     const backend: PlainUser = {type: "plain", solutions: [solutionId]};
     const closed = createGroupService(false, {group: {updatePolicy: "none"}}, rules({changeRules: "nobody", changeRoles: "nobody"}));
     await closed.groupService.updatePolicy(backend, groupId, CommitStatement.DEFAULT_RULES);
-    assert.strictEqual(closed.groupRepository.setRules.mock.calls[0][2], undefined, "no user of the context modified it");
+    assert.strictEqual(closed.groupRepository.setBridgeState.mock.calls[0][2], undefined, "no user of the context modified it");
     await closed.groupService.setRoles(backend, groupId, [{userId: alice, role: "manager"}]);
-    const [, users, managers] = closed.groupRepository.setRoles.mock.calls[0];
-    assert.deepStrictEqual([users, managers], [[janek], [janek, alice]]);
+    assert.deepStrictEqual(closed.groupRepository.setBridgeState.mock.calls[1][1], {users: [janek], managers: [janek, alice]});
     // A group that has managers still keeps one.
     await expectRefusal("GROUP_LAST_MANAGER", () => closed.groupService.setRoles(backend, groupId, [{userId: janek, role: "user"}]));
     // Any other executor without a user (a context executor) is refused: only the backend skips the rules.
     const contextExecutor = {type: "context", contextId} as const;
     await expectRefusal("ACCESS_DENIED", () => closed.groupService.setRoles(contextExecutor, groupId, [{userId: alice, role: "user"}]));
     await expectRefusal("ACCESS_DENIED", () => closed.groupService.updatePolicy(contextExecutor, groupId, CommitStatement.DEFAULT_RULES));
-    assert.strictEqual(closed.groupRepository.setRules.mock.calls.length, 1);
-    assert.strictEqual(closed.groupRepository.setRoles.mock.calls.length, 1);
+    assert.strictEqual(closed.groupRepository.setBridgeState.mock.calls.length, 2);
 });
 
 it("SECURITY: setVisibility follows the group's changeVisibility rule", async () => {
     const closed = createGroupService(false, {}, rules({changeVisibility: "nobody"}));
-    mock(closed.groupRepository, "setVisibility", async () => true);
+    mock(closed.groupRepository, "setVisibility", async () => {});
     await expectRefusal("ACCESS_DENIED", () => closed.groupService.setVisibility(janekCloudUser, groupId, "context"));
     hasNoCalls(closed.groupRepository.setVisibility);
     const member = createGroupService();
-    mock(member.groupRepository, "setVisibility", async () => true);
+    mock(member.groupRepository, "setVisibility", async () => {});
     await expectRefusal("ACCESS_DENIED", () => member.groupService.setVisibility(aliceCloudUser, groupId, "context"));
     const open = createGroupService(false, {}, rules({changeVisibility: "members"}));
-    mock(open.groupRepository, "setVisibility", async () => true);
+    mock(open.groupRepository, "setVisibility", async () => {});
     await open.groupService.setVisibility(aliceCloudUser, groupId, "context");
     hasOneCall(open.groupRepository.setVisibility);
-});
-
-it("SECURITY: setVisibility writes only on the statement chain it checked the rules against", async () => {
-    // A commit landing between the check and the write moves treeCommitSeq: the write misses. (A rules or roles
-    // change is a write conflict of the transaction instead.)
-    const raced = createGroupService(false, {}, rules({changeVisibility: "members"}));
-    mock(raced.groupRepository, "setVisibility", async () => false);
-    await expectRefusal("ROTATED_ALREADY", () => raced.groupService.setVisibility(aliceCloudUser, groupId, "context"));
-    const [, , seq] = raced.groupRepository.setVisibility.mock.calls[0];
-    assert.strictEqual(seq, group.treeCommitSeq, "compare-and-swap on the seq the check read");
-    hasNoCalls(raced.groupNotificationService.sendUpdatedGroup);
 });
 
 /** The `groupSetRoles` changes: `toUsers` become users, `toManagers` managers. */
@@ -742,37 +728,44 @@ describe("setRoles", () => {
     it("SECURITY: follows the group's changeRoles rule", async () => {
         const closed = service();
         await expectRefusal("ACCESS_DENIED", () => closed.groupService.setRoles(aliceCloudUser, groupId, rolesChange([], [alice])));
-        hasNoCalls(closed.groupRepository.setRoles);
+        hasNoCalls(closed.groupRepository.setBridgeState);
         const allowed = service({}, rules({changeRoles: "members"}));
         await allowed.groupService.setRoles(aliceCloudUser, groupId, rolesChange([], [alice]));
-        hasOneCall(allowed.groupRepository.setRoles);
+        hasOneCall(allowed.groupRepository.setBridgeState);
     });
     
     it("SECURITY: the context's updatePolicy vetoes it", async () => {
         const vetoed = service({group: {updatePolicy: "none"}});
         await expectRefusal("ACCESS_DENIED", () => vetoed.groupService.setRoles(janekCloudUser, groupId, rolesChange([], [alice])));
-        hasNoCalls(vetoed.groupRepository.setRoles);
+        hasNoCalls(vetoed.groupRepository.setBridgeState);
     });
     
     it("SECURITY: does not demote the last manager", async () => {
         const {groupService, groupRepository} = service();
         await expectRefusal("GROUP_LAST_MANAGER", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([janek], [])));
-        hasNoCalls(groupRepository.setRoles);
+        hasNoCalls(groupRepository.setBridgeState);
     });
     
-    it("refuses a change that changes nothing, a non-member and a member named twice", async () => {
+    it("a change that changes nothing is done already: OK, no write, no event (a retry after a lost reply)", async () => {
+        const {groupService, groupRepository, groupNotificationService} = service();
+        const result = await groupService.setRoles(janekCloudUser, groupId, rolesChange([alice], [janek]));
+        assert.deepStrictEqual(result, group);
+        hasNoCalls(groupRepository.setBridgeState);
+        hasNoCalls(groupNotificationService.sendUpdatedGroup);
+    });
+    
+    it("refuses a non-member and a member named twice", async () => {
         const {groupService, groupRepository} = service();
-        await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([alice], [])));
         await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([], [carol])));
         await expectRefusal("INVALID_PARAMS", () => groupService.setRoles(janekCloudUser, groupId, rolesChange([alice], [alice])));
-        hasNoCalls(groupRepository.setRoles);
+        hasNoCalls(groupRepository.setBridgeState);
     });
     
     it("promotes a member, and moves no counter and signs nothing", async () => {
         const {groupService, groupRepository, groupNotificationService} = service();
         const result = await groupService.setRoles(janekCloudUser, groupId, rolesChange([], [alice]));
-        const [, users, managers, modifier] = groupRepository.setRoles.mock.calls[0];
-        assert.deepStrictEqual([users, managers, modifier], [[janek], [janek, alice], janek]);
+        const [, changes, modifier] = groupRepository.setBridgeState.mock.calls[0];
+        assert.deepStrictEqual([changes, modifier], [{users: [janek], managers: [janek, alice]}, janek]);
         assert.deepStrictEqual([result.rosterVersion, result.keyVersion, result.treeCommitSeq], [1, 1, 1]);
         hasNoCalls(groupRepository.casRotate);
         assert.strictEqual(groupNotificationService.sendUpdatedGroup.mock.calls[0][2], "rolesChanged");
@@ -793,7 +786,7 @@ it("SECURITY: a rotation refused by the hourly budget hands back the burst unit 
 it("a context that forbids overwriting its policy no longer has a say over a group's rules", async () => {
     const policySide = createGroupService(false, {group: {canOverwriteContextPolicy: "no"}});
     await policySide.groupService.updatePolicy(janekCloudUser, groupId, CommitStatement.DEFAULT_RULES);
-    hasOneCall(policySide.groupRepository.setRules);
+    hasOneCall(policySide.groupRepository.setBridgeState);
 });
 
 it("charges the rotation rate-limit budgets only after a successful rotation", async () => {

@@ -49,8 +49,7 @@ export interface SpaceView {
 /**
  * A space holds versions of one key, and nothing else: the current version wrapped for several groups and users,
  * each older one reached down a ladder of rungs from a newer one. Any recipient reads it; what else a recipient may
- * do its rules say (`types.cloud.SpaceRules`), against the roles the bridge keeps. Roles and rules are not signed:
- * the bridge alone enforces them.
+ * do its rules say (`types.cloud.SpaceRules`), against the roles the bridge keeps.
  */
 export class SpaceService extends BaseContainerService {
     
@@ -80,14 +79,6 @@ export class SpaceService extends BaseContainerService {
             if (who !== "members" && !(who === "managers" && role === "manager")) {
                 throw new AppException("ACCESS_DENIED", `the space's ${rule} rule is not met`);
             }
-        }
-    }
-    
-    /** A space stored before statement version 3 (roles still signed, no rules) has nothing a new statement could
-     *  extend, and no rules to judge a change by. Recreated, not migrated, as a group of the earlier format is. */
-    static assertSupported(space: Partial<Pick<db.space.Space, "rules">>) {
-        if (!space.rules) {
-            throw new AppException("SPACE_STATEMENT_INVALID", "the space predates statement version 3: recreate it");
         }
     }
     
@@ -338,7 +329,7 @@ export class SpaceService extends BaseContainerService {
         return spaces.map(space => ({space, keys: keys.filter(k => k.spaceId === space.id), keyIsStale: SpaceService.isStale(space, groupEpochs)}));
     }
     
-    /** A space and the caller's role in it (the bridge's). A backend (no user) is no caller: it passes as a manager and is served no keys. */
+    /** A space and the caller's role in it. A backend (no user) is no caller: it passes as a manager and is served no keys. */
     private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl) {
         const space = await this.repositoryFactory.createSpaceRepository().get(id);
         if (!space) {
@@ -596,70 +587,86 @@ export class SpaceService extends BaseContainerService {
         if (!caller) {
             throw new AppException("ACCESS_DENIED");
         }
-        SpaceService.assertSupported(space);
         SpaceService.requireRules(space, caller.role, ...rules);
         return {space, user: caller};
     }
     
-    /**
-     * Sets the role of recipients already in the space. Bridge state: nothing is signed and the key does not move.
-     * A recipient needs the `changeRoles` rule; the application's backend needs nothing the space says. Either way
-     * the space keeps a manager.
-     */
-    async setRoles(executor: Executor, id: types.space.SpaceId, changes: types.cloud.SpaceRoleChange[]) {
-        const {space, caller} = await this.load(executor, id, "context/spaceSetRoles");
-        SpaceService.assertSupported(space);
-        if (caller) {
-            SpaceService.requireRules(space, caller.role, "changeRoles");
-        }
-        else if (executor.type !== "plain") {
-            // Only the application's backend (which checked its scope) skips the rules.
-            throw new AppException("ACCESS_DENIED");
-        }
-        if (new Set(changes.map(c => SpaceService.recipientKey(c))).size !== changes.length) {
-            throw new AppException("INVALID_PARAMS", "a recipient is given twice");
-        }
-        const roleOf = (key: string) => changes.find(c => SpaceService.recipientKey(c) === key)?.role;
-        if (changes.some(c => "groupId" in c ? !space.groups.some(g => g.groupId === c.groupId) : !space.users.some(u => u.userId === c.userId))) {
-            throw new AppException("INVALID_PARAMS", "not a recipient of the space");
-        }
-        if (changes.every(c => ("groupId" in c ? space.groups.find(g => g.groupId === c.groupId)! : space.users.find(u => u.userId === c.userId)!).role === c.role)) {
-            throw new AppException("INVALID_PARAMS", "every recipient named already has that role");
-        }
-        const groups = space.groups.map(g => ({...g, role: roleOf(SpaceService.recipientKey(g)) ?? g.role}));
-        const users = space.users.map(u => ({...u, role: roleOf(SpaceService.recipientKey(u)) ?? u.role}));
-        if (![...groups, ...users].some(r => r.role === "manager")) {
-            throw new AppException("SPACE_LAST_MANAGER");
-        }
-        const changed = await this.write(space, caller?.userId, {groups, users});
-        this.spaceNotificationService.sendUpdatedSpace(changed, "rolesChanged");
-        return changed;
-    }
+    /** Attempts of a role or rule change before a concurrent write's `SPACE_VERSION_MISMATCH` is passed on. */
+    private static readonly BRIDGE_STATE_ATTEMPTS = 3;
     
     /**
-     * Changes the rules `rules` names, merged over the stored ones in the same compare-and-swap'd write, so a rule not
-     * named stays as it is: bridge state, as `setRoles`. A recipient needs the `changeRules` rule.
+     * Roles and rules grant no key, so they are the bridge's state: nothing is signed and the key does not move. A
+     * recipient needs the space's `rule`; the application's backend (a plain executor, which checked its API key
+     * scope) needs nothing the space says; any other executor is refused. `change` computes the write from the space
+     * as loaded (undefined: nothing to write), and runs again on a fresh read when a concurrent write moved the space.
      */
-    async updateRules(executor: Executor, id: types.space.SpaceId, rules: types.cloud.SpaceRulesUpdate) {
+    private async changeBridgeState(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl, rule: "changeRoles"|"changeRules",
+        change: (space: db.space.Space) => Partial<db.space.Space>|undefined) {
+        for (let attempt = 1; ; attempt++) {
+            const {space, caller} = await this.load(executor, id, acl);
+            if (caller) {
+                SpaceService.requireRules(space, caller.role, rule);
+            }
+            else if (executor.type !== "plain") {
+                throw new AppException("ACCESS_DENIED");
+            }
+            const changes = change(space);
+            if (!changes) {
+                return {space, changed: false};
+            }
+            try {
+                return {space: await this.write(space, caller?.userId, changes), changed: true};
+            }
+            catch (e) {
+                if (!AppException.is(e, "SPACE_VERSION_MISMATCH") || attempt === SpaceService.BRIDGE_STATE_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
+    }
+    
+    /** Sets the role of recipients; one that changes nothing is done already (a retry after a lost reply). */
+    async setRoles(executor: Executor, id: types.space.SpaceId, changes: types.cloud.SpaceRoleChange[]) {
+        const roles = new Map(changes.map(c => [SpaceService.recipientKey(c), c.role]));
+        if (roles.size !== changes.length) {
+            throw new AppException("INVALID_PARAMS", "a recipient is given twice");
+        }
+        const {space, changed} = await this.changeBridgeState(executor, id, "context/spaceSetRoles", "changeRoles", current => {
+            const before = [...current.groups, ...current.users];
+            if ([...roles.keys()].some(key => !before.some(r => SpaceService.recipientKey(r) === key))) {
+                throw new AppException("INVALID_PARAMS", "not a recipient of the space");
+            }
+            if (before.every(r => (roles.get(SpaceService.recipientKey(r)) ?? r.role) === r.role)) {
+                return undefined;
+            }
+            const groups = current.groups.map(g => ({...g, role: roles.get(SpaceService.recipientKey(g)) ?? g.role}));
+            const users = current.users.map(u => ({...u, role: roles.get(SpaceService.recipientKey(u)) ?? u.role}));
+            if (![...groups, ...users].some(r => r.role === "manager")) {
+                throw new AppException("SPACE_LAST_MANAGER");
+            }
+            return {groups, users};
+        });
+        if (changed) {
+            this.spaceNotificationService.sendUpdatedSpace(space, "rolesChanged");
+        }
+        return space;
+    }
+    
+    /** Changes the rules `rules` names, merged over the stored ones; the others stay. */
+    async updateRules(executor: Executor, id: types.space.SpaceId, rules: Partial<types.cloud.SpaceRules>) {
         if (Object.keys(rules).length === 0) {
             throw new AppException("INVALID_PARAMS", "no rule to change");
         }
-        const {space, caller} = await this.load(executor, id, "context/spaceUpdateRules");
-        SpaceService.assertSupported(space);
-        if (caller) {
-            SpaceService.requireRules(space, caller.role, "changeRules");
-        }
-        else if (executor.type !== "plain") {
-            // Only the application's backend (which checked its scope) skips the rules.
-            throw new AppException("ACCESS_DENIED");
-        }
-        const changed = await this.write(space, caller?.userId, {rules: {...space.rules, ...rules}});
-        this.spaceNotificationService.sendUpdatedSpace(changed, "rulesUpdated");
-        return changed;
+        const {space} = await this.changeBridgeState(executor, id, "context/spaceUpdateRules", "changeRules", current => ({rules: {...current.rules, ...rules}}));
+        this.spaceNotificationService.sendUpdatedSpace(space, "rulesUpdated");
+        return space;
     }
     
-    /** The document and its keys in one transaction, behind the compare-and-swap on the document's version. */
-    /** @param modifier undefined for the application's backend, which is no user of the context. */
+    /**
+     * The document and its keys in one transaction, behind the compare-and-swap on the document's version. A group
+     * floor is checked only with a statement: a role or rule change wraps no key anew. `modifier` is undefined for
+     * the application's backend.
+     */
     private async write(
         space: db.space.Space, modifier: types.cloud.UserId|undefined, changes: Partial<db.space.Space>,
         alsoInTransaction?: (repository: SpaceRepository) => Promise<void>, statement?: types.cloud.SpaceStatement,
@@ -670,7 +677,7 @@ export class SpaceService extends BaseContainerService {
             if (!await repository.update(space, all)) {
                 throw new AppException("SPACE_VERSION_MISMATCH");
             }
-            if (changes.groups) {
+            if (changes.groups && statement) {
                 await SpaceService.assertGroupFloors(this.repositoryFactory.createGroupRepository(session), changes.groups);
             }
             await alsoInTransaction?.(repository);

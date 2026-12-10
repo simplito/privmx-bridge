@@ -541,37 +541,19 @@ export class GroupRepository {
     }
     
     /**
-     * The group's rules, and nothing else: no counter moves and no statement is written, so they take effect for
-     * every commit after this one. Inside the caller's transaction: a commit that read the old rules and writes the
-     * group after this is a write conflict, and runs again against these.
+     * Roles (`users`, `managers`) or rules (`policy`): no counter moves and no statement is written. Inside the
+     * caller's transaction, so a commit that read the old ones and writes the group after this is a write conflict
+     * and runs again against these. `modifier` is undefined for the application's backend.
      */
-    async setRules(oldGroup: db.group.Group, policy: types.cloud.GroupRules, modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
-        return this.setBridgeState(oldGroup, {policy}, modifier);
-    }
-    
-    /** Moves members between `users` and `managers`, and nothing else; under the caller's transaction like `setRules`. */
-    async setRoles(oldGroup: db.group.Group, users: types.cloud.UserId[], managers: types.cloud.UserId[], modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
-        return this.setBridgeState(oldGroup, {users, managers}, modifier);
-    }
-    
-    /** `modifier` is undefined for the application's backend, which is no user of the context. */
-    private async setBridgeState(oldGroup: db.group.Group, changes: Partial<db.group.Group>, modifier: types.cloud.UserId|undefined) {
+    async setBridgeState(oldGroup: db.group.Group, changes: Pick<Partial<db.group.Group>, "users"|"managers"|"policy">, modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
         const all: Partial<db.group.Group> = {...changes, lastModificationDate: DateUtils.now(), ...(modifier ? {lastModifier: modifier} : {})};
         await this.repository.collection.updateOne({_id: oldGroup.id} as mongodb.Filter<any>, {$set: this.toDbChanges(all)}, this.repository.getOptions());
         return {...oldGroup, ...all};
     }
     
-    /**
-     * Sets the visibility, only while the statement chain is where the caller's check read it: a commit landing in
-     * between moves `treeCommitSeq`, and the write then misses. A rules or roles change is a write conflict instead
-     * (the caller's transaction).
-     *
-     * @returns false on a miss, nothing written
-     */
-    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility, expectedTreeCommitSeq: number) {
-        const filter = {_id: groupId, treeCommitSeq: expectedTreeCommitSeq};
-        const result = await this.repository.collection.updateOne(filter as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
-        return result.matchedCount > 0;
+    /** Inside the caller's transaction, which also read the rules allowing it. */
+    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility) {
+        await this.repository.collection.updateOne({_id: groupId} as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
     }
     
     private async updateOneWrappingDuplicates(filter: mongodb.Filter<any>, changes: Partial<db.group.Group>) {

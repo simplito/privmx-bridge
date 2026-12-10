@@ -91,14 +91,14 @@ export class ManagementGroupApi extends ManagementBaseApi implements managementG
         return {commits, ...(genesis ? {genesisUsers: genesis.users, genesisManagers: genesis.managers} : {})};
     }
     
-    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_LAST_MANAGER", "GROUP_RULES_UNSUPPORTED"] })
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID", "GROUP_LAST_MANAGER"]})
     async changeRoles(model: managementGroupApi.ChangeRolesModel): Promise<types.core.OK> {
         this.validateScope("group:write");
         await this.groupService.setRoles(this.getPlainUser(), model.groupId, model.changes);
         return "OK";
     }
     
-    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "GROUP_RULES_UNSUPPORTED"] })
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID"]})
     async changeRules(model: managementGroupApi.ChangeRulesModel): Promise<types.core.OK> {
         this.validateScope("group:write");
         await this.groupService.updatePolicy(this.getPlainUser(), model.groupId, model.rules);

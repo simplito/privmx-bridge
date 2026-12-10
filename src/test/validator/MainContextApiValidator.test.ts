@@ -21,6 +21,9 @@ import { Base58 } from "../../utils/crypto/Base58";
 import { buildTree, rotationGrantEdge, rungsFor, signStatement, userKeys } from "../testUtils/TreeFixtures";
 import * as fs from "fs";
 import * as path from "path";
+import { CommitStatement } from "../../service/cloud/keytree/CommitStatement";
+
+const RULE_FIELDS = CommitStatement.RULE_FIELDS;
 
 const groupPubKey = ECUtils.generateKeyPair().pub58 as unknown as types.cloud.GroupPubKey;
 const contextId = "MyContextId" as types.context.ContextId;
@@ -88,13 +91,16 @@ it("SECURITY: every rules object the shared vectors call invalid is refused", ()
     // Read from `src`, like the other shared fixtures: the build copies TypeScript only.
     const {invalidRules} = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../..", "src/test/fixtures/keytree-vectors.json"), "utf8")) as {invalidRules: unknown[]};
     assert.strictEqual(invalidRules.length, 10);
+    // A group is created with all eight; an update names a subset, so only a missing rule (or none) is fine there.
+    const partial = (policy: unknown) => typeof policy === "object" && policy !== null && Object.entries(policy).every(([field, who]) =>
+        (RULE_FIELDS as readonly string[]).includes(field) && ["managers", "members", "nobody"].includes(who as string));
     for (const policy of invalidRules) {
-        assert.strictEqual(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success, false, JSON.stringify(policy));
         assert.strictEqual(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success, false, JSON.stringify(policy));
+        assert.strictEqual(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success, partial(policy), JSON.stringify(policy));
     }
 });
 
-it("SECURITY: group rules are closed: a missing, unknown or out-of-range rule is refused", () => {
+it("SECURITY: group rules are closed: an unknown or out-of-range rule is refused; a missing one only at creation", () => {
     const partial: Partial<types.cloud.GroupRules> = {...RULES};
     delete partial.changeVisibility;
     const bad: unknown[] = [
@@ -110,10 +116,14 @@ it("SECURITY: group rules are closed: a missing, unknown or out-of-range rule is
         {},
     ];
     for (const policy of bad) {
-        expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success).toBe(false);
         expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success).toBe(false);
+        // Partial and empty are an update's shape: whether it names any rule is the service's check.
+        if (policy !== partial && JSON.stringify(policy) !== "{}") {
+            expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success).toBe(false);
+        }
     }
     expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: RULES})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: {addMembers: "members"}})).success).toBe(true);
 });
 
 it("ContextApiValidator.groupCreate accepts the data a group of sixteen thousand needs", () => {

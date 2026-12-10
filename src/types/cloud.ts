@@ -313,8 +313,8 @@ export type SpaceRecipient = ({groupId: types.group.GroupId}|{userId: UserId; pu
 
 export type SpaceStatementOp = "create"|"add"|"remove"|"rotate";
 
-/** A recipient group as a space statement names it: the group epoch (and key) the space wraps to. No role: roles
- *  grant no key, so they are the bridge's (`SpaceRosterGroup`). */
+/** A recipient group as a space statement names it: the group epoch (and key) the space wraps to; its role is in
+ *  `SpaceRosterGroup`. */
 export interface SpaceStatementGroup {
     groupId: types.group.GroupId;
     groupKeyVersion: number;
@@ -337,8 +337,7 @@ export type SpaceRosterUser = SpaceStatementUser&{role: ContainerRole};
 export type SpaceRoleChange = ({groupId: types.group.GroupId}|{userId: UserId})&{role: ContainerRole};
 
 /**
- * A space's rules: who of its recipients may do what, kept and enforced by the bridge (not signed: no rule grants a
- * key). `members` is any recipient, directly or through a recipient group; `managers` a recipient whose role, its own
+ * A space's rules: who of its recipients may do what. `members` is any recipient, directly or through a recipient group; `managers` a recipient whose role, its own
  * or a group's it acts through, is manager; `nobody` nobody, managers included. Deleting the space is a manager's,
  * with no rule; creating it is not gated by them (the creator picks the first recipients).
  */
@@ -360,9 +359,6 @@ export interface SpaceRules {
     /** Who may rewrite the private metadata */
     editPrivateMeta: GroupRuleWho;
 }
-
-/** Some of a space's rules: those named replace the stored ones (or the defaults at creation), the rest stay. */
-export type SpaceRulesUpdate = Partial<SpaceRules>;
 
 /**
  * One signed entry of a space's history. It names what the change does to the recipients as deltas, and binds
@@ -488,7 +484,7 @@ export interface ContextInnerPolicy {
 export type GroupRuleWho = "managers"|"members"|"nobody";
 
 /**
- * A group's own rules, one responsibility each, kept and enforced by the bridge (not signed: no rule grants a key).
+ * A group's own rules, one responsibility each.
  * All eight are always present: anything partial, unknown or outside these values is refused. An operation needs every rule whose
  * responsibility it touches, checked against the rules as they stand before it.
  *

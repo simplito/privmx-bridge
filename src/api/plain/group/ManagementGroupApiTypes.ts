@@ -123,15 +123,15 @@ export interface GroupRoleChange {
 export interface ChangeRolesModel {
     /** Group's ID */
     groupId: types.group.GroupId;
-    /** Members of the group with their new roles, each at most once, at least one of them changing */
+    /** Members of the group with their new roles, each at most once; when none changes, nothing is written */
     changes: GroupRoleChange[];
 }
 
 export interface ChangeRulesModel {
     /** Group's ID */
     groupId: types.group.GroupId;
-    /** The group's new rules, all eight */
-    rules: types.cloud.GroupRules;
+    /** The rules to change, at least one; those not named stay as they are */
+    rules: Partial<types.cloud.GroupRules>;
 }
 
 export interface DeleteGroupModel {
@@ -218,8 +218,9 @@ export interface IGroupApi {
     changeRoles(model: ChangeRolesModel): Promise<types.core.OK>;
     
     /**
-    * Replaces the rules of a group, whatever the group's own rules say. Needs the `group:write` scope
-    * @param model Group's ID, the new rules
+    * Changes the rules of a group it names, whatever the group's own rules say; the others stay. Needs the
+    * `group:write` scope
+    * @param model Group's ID, the rules to change (at least one)
     * @returns "OK"
     */
     changeRules(model: ChangeRulesModel): Promise<types.core.OK>;

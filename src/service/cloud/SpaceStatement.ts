@@ -146,7 +146,7 @@ export class SpaceStatement {
             }
         }
         const refreshed = new Map(st.refreshedGroups.map(r => [r.groupId, r]));
-        const after: Roster = {
+        return {
             groups: [
                 ...prior.groups.filter(g => !st.removedGroups.includes(g.groupId)).map(g => {
                     const r = refreshed.get(g.groupId);
@@ -159,7 +159,6 @@ export class SpaceStatement {
                 ...st.addedUsers.map(u => ({userId: u.userId, pubKey: u.pubKey})),
             ],
         };
-        return after;
     }
     
     /**

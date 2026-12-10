@@ -105,7 +105,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID"]})
     async groupUpdatePolicy(model: contextApi.GroupUpdatePolicyModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const group = await this.groupService.updatePolicy(cloudUser, model.id, model.policy);
@@ -229,7 +229,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID", "GROUP_LAST_MANAGER"]})
     async groupSetRoles(model: contextApi.GroupSetRolesModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const group = await this.groupService.setRoles(cloudUser, model.id, model.changes);
@@ -391,7 +391,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH", "SPACE_LAST_MANAGER"]})
     async spaceSetRoles(model: contextApi.SpaceSetRolesModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const space = await this.spaceService.setRoles(cloudUser, model.id, model.changes);
@@ -399,7 +399,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH"]})
     async spaceUpdateRules(model: contextApi.SpaceUpdateRulesModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const space = await this.spaceService.updateRules(cloudUser, model.id, model.rules);

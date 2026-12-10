@@ -18,6 +18,8 @@ import { StringChecker } from "../utils/StringChecker";
 import * as ByteBuffer from "bytebuffer";
 import { Crypto } from "../utils/crypto/Crypto";
 import { TreeMath } from "../service/cloud/keytree/TreeMath";
+import { CommitStatement } from "../service/cloud/keytree/CommitStatement";
+import { SpaceService } from "../service/cloud/SpaceService";
 
 export interface CustomValidatorWithLength extends AdvValidator.Types.CustomValidator, AdvValidator.Types.WithLengthValidator {
 }
@@ -100,6 +102,7 @@ export class TypesValidator {
     groupTreeSelfUpdateTransition: Validator;
     groupTreeCommitStatement: ObjectValidator;
     groupRules: ObjectValidator;
+    groupRulesUpdate: ObjectValidator;
     spaceRules: ObjectValidator;
     /** `spaceSetRoles` and the backend's `space/changeRoles`: recipients addressed as `spaceAddRecipients` does, without a user's key. */
     spaceRoleChanges: Validator;
@@ -597,6 +600,8 @@ export class TypesValidator {
             editPublicMeta: who,
             editPrivateMeta: who,
         });
+        // An update names any subset; whether it names any is the service's check.
+        this.groupRulesUpdate = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, this.builder.optional(who)])));
         this.contextPolicy = this.builder.addFields(this.itemPolicy, {
             thread: this.builder.optional(this.containerPolicy),
             store: this.builder.optional(this.containerPolicy),
@@ -647,11 +652,10 @@ export class TypesValidator {
         this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
         // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
         this.spaceId = this.sha256Hex;
-        // At most a space's recipients (`SpaceService.MAX_RECIPIENTS`, 128).
         this.spaceRoleChanges = this.builder.createListWithRangeLength(this.builder.createOneOf([
             this.builder.createObject({groupId: this.groupId, role: this.containerRole}),
             this.builder.createObject({userId: this.cloudUserId, role: this.containerRole}),
-        ]), 1, 128);
+        ]), 1, SpaceService.MAX_RECIPIENTS);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);

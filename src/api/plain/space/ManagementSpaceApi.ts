@@ -44,7 +44,7 @@ export class ManagementSpaceApi extends ManagementBaseApi implements managementS
             lastModificationDate: space.lastModificationDate,
             groups: space.groups,
             users: space.users,
-            ...(space.rules ? {rules: space.rules} : {}),
+            rules: space.rules,
             keyVersion: space.keyVersion,
             keyIsStale: view.keyIsStale,
             publicMeta: space.publicMeta,
@@ -64,14 +64,14 @@ export class ManagementSpaceApi extends ManagementBaseApi implements managementS
         return {count: page.count, list: page.list.map(x => ManagementSpaceApi.convertSpace(x))};
     }
     
-    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "SPACE_LAST_MANAGER", "SPACE_VERSION_MISMATCH"] })
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH", "SPACE_LAST_MANAGER"]})
     async changeRoles(model: managementSpaceApi.ChangeSpaceRolesModel): Promise<types.core.OK> {
         this.validateScope("space:write");
         await this.spaceService.setRoles(this.getPlainUser(), model.spaceId, model.changes);
         return "OK";
     }
     
-    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "SPACE_VERSION_MISMATCH"] })
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH"]})
     async changeRules(model: managementSpaceApi.ChangeSpaceRulesModel): Promise<types.core.OK> {
         this.validateScope("space:write");
         await this.spaceService.updateRules(this.getPlainUser(), model.spaceId, model.rules);

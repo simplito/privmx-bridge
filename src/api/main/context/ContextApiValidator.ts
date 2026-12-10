@@ -88,7 +88,7 @@ export class ContextApiValidator extends BaseValidator {
         }));
         this.registerMethod("groupUpdatePolicy", this.builder.createObject({
             id: this.tv.groupId,
-            policy: this.tv.groupRules,
+            policy: this.tv.groupRulesUpdate,
         }));
         this.registerMethod("groupGenerateNewKey", this.builder.createObject({
             id: this.tv.groupId,
@@ -228,7 +228,6 @@ export class ContextApiValidator extends BaseValidator {
             date: this.tv.intNonNegative,
             keyVersion: this.builder.min(this.builder.int, 1),
             keyCommit: this.tv.sha256Hex,
-            // No roles: they are the bridge's, not signed.
             addedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
                 groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
             }), SpaceService.MAX_RECIPIENTS),

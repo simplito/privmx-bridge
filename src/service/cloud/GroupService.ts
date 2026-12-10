@@ -134,8 +134,8 @@ export class GroupService extends BaseContainerService {
      * roster to the whole context, so it takes the group's `changeVisibility` rule.
      */
     async setVisibility(cloudUser: CloudUser, groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility) {
-        // One transaction with the check: a rules or roles change landing in between writes the same document, so
-        // it is a write conflict and the check runs again against what it left.
+        // One transaction with the check: a rules or roles change landing in between is a write conflict, and the
+        // check runs again against what it left.
         const {group, changed} = await this.repositoryFactory.withTransaction(async session => {
             const groupRepository = this.repositoryFactory.createGroupRepository(session);
             const current = await groupRepository.get(groupId);
@@ -148,10 +148,7 @@ export class GroupService extends BaseContainerService {
             if ((current.visibleTo ?? "members") === visibleTo) {
                 return {group: current, changed: false};
             }
-            // Compare-and-swap on the statement chain the check above was made against.
-            if (!await groupRepository.setVisibility(current.id, visibleTo, current.treeCommitSeq ?? 0)) {
-                throw await GroupService.rotatedAlready(groupRepository, current);
-            }
+            await groupRepository.setVisibility(current.id, visibleTo);
             return {group: {...current, visibleTo}, changed: true};
         });
         if (changed) {
@@ -413,61 +410,54 @@ export class GroupService extends BaseContainerService {
     }
     
     /**
-     * Sets the group's rules. Bridge state, not a commit: a rule grants no key, so nothing is signed and no counter
-     * moves. A member needs the `changeRules` rule; the application's backend (`group/changeRules`) needs nothing
-     * the group says.
+     * Roles and rules grant no key, so they are the bridge's state, not commits: nothing is signed and no counter
+     * moves. A member needs the group's rule (`rule`) besides the ACL entry; the application's backend (a plain
+     * executor, which checked its API key scope) needs nothing the group says; any other executor is refused.
+     * Loads the group in `session` and refuses a group no commit is accepted on either.
      */
-    async updatePolicy(executor: Executor, groupId: types.group.GroupId, policy: types.cloud.GroupRules) {
+    private async loadForBridgeState(session: mongodb.ClientSession, executor: Executor, groupId: types.group.GroupId,
+        acl: "context/groupSetRoles"|"context/groupUpdatePolicy", rule: "changeRoles"|"changeRules") {
+        const groupRepository = this.repositoryFactory.createGroupRepository(session);
+        const group = await groupRepository.get(groupId);
+        if (!group) {
+            throw new AppException("GROUP_DOES_NOT_EXIST");
+        }
+        let modifier: types.cloud.UserId|undefined;
+        await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, group.contextId, (user, context) => {
+            this.cloudAclChecker.verifyAccess(user.acl, acl, ["groupId=" + groupId]);
+            this.policy.require(user, context, group, rule);
+            modifier = user.userId;
+        });
+        if (!modifier && executor.type !== "plain") {
+            throw new AppException("ACCESS_DENIED");
+        }
+        this.assertTreeCommitsSupported(group);
+        const [latest] = await groupRepository.state.getTreeCommitsAt(group.id, [group.treeCommitSeq!]);
+        GroupService.assertSupportedStatement(group, latest);
+        return {groupRepository, group, modifier};
+    }
+    
+    /** Changes the rules `policy` names, merged over the stored ones; the others stay. */
+    async updatePolicy(executor: Executor, groupId: types.group.GroupId, policy: Partial<types.cloud.GroupRules>) {
+        if (Object.keys(policy).length === 0) {
+            throw new AppException("INVALID_PARAMS", "no rule to change");
+        }
         const group = await this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const oldGroup = await groupRepository.get(groupId);
-            if (!oldGroup) {
-                throw new AppException("GROUP_DOES_NOT_EXIST");
-            }
-            let modifier: types.cloud.UserId|undefined;
-            await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, oldGroup.contextId, (user, context) => {
-                this.cloudAclChecker.verifyAccess(user.acl, "context/groupUpdatePolicy", ["groupId=" + groupId]);
-                this.policy.require(user, context, oldGroup, "changeRules");
-                modifier = user.userId;
-            });
-            // Only the application's backend (which checked its scope) skips the rules; any other caller is a user.
-            if (!modifier && executor.type !== "plain") {
-                throw new AppException("ACCESS_DENIED");
-            }
-            // A group stored before the rules format is recreated, not given rules.
-            this.assertTreeCommitsSupported(oldGroup);
-            return groupRepository.setRules(oldGroup, policy, modifier);
+            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "context/groupUpdatePolicy", "changeRules");
+            return groupRepository.setBridgeState(oldGroup, {policy: {...oldGroup.policy as types.cloud.GroupRules, ...policy}}, modifier);
         });
         this.groupNotificationService.sendUpdatedGroup(group, [], "policyUpdated");
         return group;
     }
     
     /**
-     * Moves members between the two lists. Bridge state, not a commit: a role grants no key, so nothing is signed, no
-     * counter moves and no roster entry is written. A member named a manager ends on `managers` only, one named a
-     * user on `users` only.
-     *
-     * A member needs the `changeRoles` rule; the application's backend (`group/changeRoles`) needs nothing the group
-     * says. Either way a group that has managers keeps one.
+     * Moves members between the two lists: one named a manager ends on `managers` only, one named a user on `users`
+     * only. A change that changes nothing is done already (a retry after a lost reply): no write, no event. A group
+     * that has managers keeps one.
      */
     async setRoles(executor: Executor, groupId: types.group.GroupId, changes: {userId: types.cloud.UserId, role: types.cloud.ContainerRole}[]) {
-        const group = await this.repositoryFactory.withTransaction(async session => {
-            const groupRepository = this.repositoryFactory.createGroupRepository(session);
-            const oldGroup = await groupRepository.get(groupId);
-            if (!oldGroup) {
-                throw new AppException("GROUP_DOES_NOT_EXIST");
-            }
-            let modifier: types.cloud.UserId|undefined;
-            await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, oldGroup.contextId, (user, context) => {
-                this.cloudAclChecker.verifyAccess(user.acl, "context/groupSetRoles", ["groupId=" + groupId]);
-                this.policy.require(user, context, oldGroup, "changeRoles");
-                modifier = user.userId;
-            });
-            // Only the application's backend (which checked its scope) skips the rules; any other caller is a user.
-            if (!modifier && executor.type !== "plain") {
-                throw new AppException("ACCESS_DENIED");
-            }
-            this.assertTreeCommitsSupported(oldGroup);
+        const {group, changed} = await this.repositoryFactory.withTransaction(async session => {
+            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "context/groupSetRoles", "changeRoles");
             const toManagers: types.cloud.UserId[] = [];
             const toUsers: types.cloud.UserId[] = [];
             for (const change of changes) {
@@ -479,16 +469,18 @@ export class GroupService extends BaseContainerService {
                 }
                 (change.role === "manager" ? toManagers : toUsers).push(change.userId);
             }
+            // A role is manager when on `managers`, whatever `users` says.
+            if (toManagers.every(u => oldGroup.managers.includes(u)) && toUsers.every(u => !oldGroup.managers.includes(u))) {
+                return {group: oldGroup, changed: false};
+            }
             const users = [...oldGroup.users.filter(u => !toManagers.includes(u)), ...toUsers.filter(u => !oldGroup.users.includes(u))];
             const managers = [...oldGroup.managers.filter(u => !toUsers.includes(u)), ...toManagers.filter(u => !oldGroup.managers.includes(u))];
-            if (users.length === oldGroup.users.length && managers.length === oldGroup.managers.length
-                && users.every(u => oldGroup.users.includes(u)) && managers.every(u => oldGroup.managers.includes(u))) {
-                throw new AppException("INVALID_PARAMS", "every member named already has that role");
-            }
             GroupService.assertKeepsAManager(oldGroup.managers, managers);
-            return groupRepository.setRoles(oldGroup, users, managers, modifier);
+            return {group: await groupRepository.setBridgeState(oldGroup, {users, managers}, modifier), changed: true};
         });
-        this.groupNotificationService.sendUpdatedGroup(group, [], "rolesChanged");
+        if (changed) {
+            this.groupNotificationService.sendUpdatedGroup(group, [], "rolesChanged");
+        }
         return group;
     }
     
@@ -587,7 +579,6 @@ export class GroupService extends BaseContainerService {
                 const {commit: accepted, nodes} = await this.assertCommitIsAcceptable(groupRepository, oldGroup, {
                     kind: "add", committer: user.userId, addedUsers: addedUserIds, positions: model.transition.positions,
                 }, {...model.transition, refreshedNodes: model.transition.seatedNodes});
-                // Who joined is signed, in which role is not: the roles are the bridge's, taken from the request.
                 this.assertStatementIsValid(model.commit, user, {
                     ...this.unchangedStatement(oldGroup, "add", TreeHash.afterCommit(nodes, accepted, (oldGroup.treeCommitSeq ?? 0) + 1), accepted.refreshed, previous),
                     rosterVersion: oldGroup.rosterVersion + 1,

@@ -448,9 +448,9 @@ it("rules and roles are bridge state: they move no counter, write no statement a
     // a concurrent commit from writing over them.
     const {repository, state, updates, replacements} = createRepository();
     const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
-    const ruled = await repository.setRules(group(), rules, janek);
+    const ruled = await repository.setBridgeState(group(), {policy: rules}, janek);
     assert.deepStrictEqual(ruled.policy, rules);
-    const roled = await repository.setRoles(group(), [janek], [], undefined);
+    const roled = await repository.setBridgeState(group(), {users: [janek], managers: []}, undefined);
     assert.deepStrictEqual([roled.users, roled.managers], [[janek], []]);
     assert.strictEqual(replacements.length, 0);
     assert.deepStrictEqual(updates.map(u => Object.keys(u.set).sort()), [

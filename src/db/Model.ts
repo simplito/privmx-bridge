@@ -218,7 +218,6 @@ export namespace space {
          *  current epoch means the key is stale. */
         groups: types.cloud.SpaceRosterGroup[];
         users: types.cloud.SpaceRosterUser[];
-        /** Bridge state, not signed. Absent on a space stored before statement version 3, which takes no change. */
         rules: types.cloud.SpaceRules;
         keyId: types.core.KeyId;
         keyVersion: number;
@@ -306,7 +305,7 @@ export namespace group {
         /** Who may read the group's identity key, roster and statements beside its members: nobody (absent or
          *  "members"), or every user of the context ("context"). The bridge's own setting; no statement signs it. */
         visibleTo?: types.cloud.GroupVisibility;
-        /** The group's rules, all eight (bridge state, not signed). A group stored by Bridge 3.1.0 holds a `ContainerPolicy`, or nothing,
+        /** The group's rules, all eight. A group stored by Bridge 3.1.0 holds a `ContainerPolicy`, or nothing,
          *  here: it is refused with `GROUP_RULES_UNSUPPORTED` (`CommitStatement.isRules`). */
         policy?: types.cloud.GroupRules|types.cloud.ContainerPolicy;
         /** Public metadata plane counter. Moves only on `groupUpdatePublicMeta`, which is CAS-guarded on it —

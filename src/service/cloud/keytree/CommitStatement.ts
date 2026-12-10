@@ -71,7 +71,6 @@ export class CommitStatement {
     /** 6 and 7 were the signed `policy` and `roles` ops; they stay unused. */
     static readonly OP_CODES: Record<types.cloud.GroupTreeCommitOp, number> = {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, reseat: 8};
     
-    /** Every rule a group has. */
     static readonly RULE_FIELDS = ["addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
         "editPublicMeta", "editPrivateMeta"] as const;
     

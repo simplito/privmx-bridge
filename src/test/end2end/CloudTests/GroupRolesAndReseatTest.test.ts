@@ -81,8 +81,8 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
         const groupId = await this.createGroup();
         // Bob is a user, and the rules leave roles to managers.
         await shouldThrowErrorWithCode2(() => this.setRoles(groupId, bob, [bob], []), "ACCESS_DENIED");
-        // Naming nobody who changes lists, or somebody who is no member, is refused.
-        await shouldThrowErrorWithCode2(() => this.setRoles(groupId, me, [me], []), "INVALID_PARAMS");
+        // Naming nobody who changes lists is done already (a retry after a lost reply); somebody who is no member is refused.
+        await this.setRoles(groupId, me, [me], []);
         await shouldThrowErrorWithCode2(() => this.setRoles(groupId, me, [dave], []), "INVALID_PARAMS");
         assert(!(await this.read(groupId)).managers.includes(bob), "nothing refused may land");
     }

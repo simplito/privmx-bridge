@@ -581,13 +581,34 @@ describe("a space's rules and roles are the bridge's", () => {
         assert.deepStrictEqual(plain.writes, []);
     });
     
-    it("refuses a role change leaving no manager, naming a non-recipient or nobody who changes", async () => {
+    it("refuses a role change leaving no manager or naming a non-recipient or one twice", async () => {
         const {created, writes} = service(base, {userId: alice, role: "manager"});
         await assert.rejects(created.setRoles({} as never, base.id, [{userId: alice, role: "user"}]), (e: unknown) => AppException.is(e, "SPACE_LAST_MANAGER"));
         await assert.rejects(created.setRoles({} as never, base.id, [{userId: "carol" as types.cloud.UserId, role: "user"}]), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
-        await assert.rejects(created.setRoles({} as never, base.id, [{groupId: g1, role: "user"}]), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
         await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}, {userId: bob, role: "user"}]), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
         assert.deepStrictEqual(writes, []);
+    });
+    
+    it("a role change that changes nothing is done already: OK, no write, no event (a retry after a lost reply)", async () => {
+        const {created, writes, events} = service(base, {userId: alice, role: "manager"});
+        assert.strictEqual(await created.setRoles({} as never, base.id, [{groupId: g1, role: "user"}, {userId: alice, role: "manager"}]), base);
+        assert.deepStrictEqual([writes, events], [[], []]);
+    });
+    
+    it("a role or rule change losing the version race to another write runs again on a fresh read", async () => {
+        const {created, events} = service(base, {userId: alice, role: "manager"});
+        let attempts = 0;
+        Object.assign(created, {write: async (space: db.space.Space, _modifier: unknown, changes: Partial<db.space.Space>) => {
+            if (++attempts < 3) {
+                throw new AppException("SPACE_VERSION_MISMATCH");
+            }
+            return {...space, ...changes};
+        }});
+        await created.updateRules({} as never, base.id, {editPublicMeta: "members"});
+        assert.deepStrictEqual([attempts, events], [3, ["rulesUpdated"]]);
+        // Past the last attempt the mismatch is passed on.
+        attempts = -10;
+        await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]), (e: unknown) => AppException.is(e, "SPACE_VERSION_MISMATCH"));
     });
     
     it("SECURITY: the backend sets roles and rules whatever the space's rules say, but keeps a manager", async () => {
@@ -616,16 +637,6 @@ describe("a space's rules and roles are the bridge's", () => {
         assert.deepStrictEqual(changed.rules, writes[0].changes.rules);
         await assert.rejects(created.updateRules({} as never, base.id, {}), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
         assert.strictEqual(writes.length, 1);
-    });
-    
-    it("refuses any change of a space stored before statement version 3", async () => {
-        const legacy = {...base, rules: undefined} as unknown as db.space.Space;
-        const {created, writes} = service(legacy, {userId: alice, role: "manager"});
-        const unsupported = (e: unknown) => AppException.is(e, "SPACE_STATEMENT_INVALID");
-        await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]), unsupported);
-        await assert.rejects(created.updateRules({} as never, base.id, SpaceService.DEFAULT_RULES), unsupported);
-        await assert.rejects(created.updateMeta({} as never, {id: base.id, meta: "AA==" as types.space.SpaceData, version: 1}, "publicMeta"), unsupported);
-        assert.deepStrictEqual(writes, []);
     });
     
     it("adding a group takes addGroupRecipients, a user addUserRecipients, both kinds both; nobody refuses a manager too", async () => {

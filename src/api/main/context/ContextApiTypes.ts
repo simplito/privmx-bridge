@@ -154,7 +154,7 @@ export interface GroupCreateModel {
     commit: types.cloud.GroupTreeCommitStatement;
     /**
      * The group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members` or `nobody`; every rule
-     * `managers` when absent. Kept and enforced by the bridge, not signed. An operation needs every rule whose
+     * `managers` when absent. An operation needs every rule whose
      * responsibility it touches, as the rules stand before it:
      *
      * - add a plain member: `addMembers`; add a manager: `addMembers` + `changeRoles`
@@ -277,7 +277,8 @@ export interface GroupRemoveMembersModel {
  */
 export interface GroupSetRolesModel {
     id: types.group.GroupId;
-    /** Each member at most once, and at least one of them changing lists. */
+    /** Each member at most once. When every one named has that role already, "OK" with nothing written and no event,
+     *  so a retry after a lost reply succeeds. */
     changes: GroupAddMemberEntry[];
 }
 
@@ -419,13 +420,13 @@ export interface GroupUpdatePrivateMetaModel {
 }
 
 /**
- * Sets the group's rules (`types.cloud.GroupRules`) under the `changeRules` rule. Bridge state, not a commit: no
- * epoch, roster or metadata counter moves, and nothing is signed.
+ * Changes the group's rules (`types.cloud.GroupRules`) it names, under the `changeRules` rule; the others stay. Not
+ * a commit: nothing is signed and no counter moves.
  */
 export interface GroupUpdatePolicyModel {
     id: types.group.GroupId;
-    /** The new rules, all eight. */
-    policy: types.cloud.GroupRules;
+    /** The rules to change, at least one; those not named stay as they are. */
+    policy: Partial<types.cloud.GroupRules>;
 }
 
 /**
@@ -786,11 +787,10 @@ export interface SpaceInfo {
     lastModifier: types.cloud.UserId;
     lastModificationDate: types.core.Timestamp;
     /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of
-     *  that epoch; `role`: bridge state, not signed. */
+     *  that epoch. */
     groups: types.cloud.SpaceRosterGroup[];
     users: types.cloud.SpaceRosterUser[];
-    /** The space's rules; absent on a space stored before statement version 3. */
-    rules?: types.cloud.SpaceRules;
+    rules: types.cloud.SpaceRules;
     /** The client's id of the current key version's key. */
     keyId: types.core.KeyId;
     keyVersion: number;
@@ -828,8 +828,8 @@ export interface SpaceCreateModel {
      *  current epoch and key. */
     statement: types.cloud.SpaceStatement;
     /** The space's rules (`types.cloud.SpaceRules`), any of them; a rule not named takes its default (rotateKey
-     *  `members`, the rest `managers`). Kept and enforced by the bridge, not signed. */
-    rules?: types.cloud.SpaceRulesUpdate;
+     *  `members`, the rest `managers`). */
+    rules?: Partial<types.cloud.SpaceRules>;
 }
 
 export interface SpaceGetStatementsModel {
@@ -959,21 +959,21 @@ export interface SpaceUpdateMetaModel {
 }
 
 /**
- * Changes a space's recipients' roles: bridge state, so no statement and no new key version. Needs the space's
+ * Changes a space's recipients' roles: no statement and no new key version. Needs the space's
  * `changeRoles` rule; refused with `SPACE_LAST_MANAGER` when no manager would be left.
  */
 export interface SpaceSetRolesModel {
     id: types.space.SpaceId;
     /** Recipients addressed as in `spaceAddRecipients` (a user without its key), each with its new role: each at most
-     *  once, at least one of them changing. */
+     *  once. When every one named has that role already, "OK" with nothing written and no event. */
     changes: types.cloud.SpaceRoleChange[];
 }
 
-/** Changes some of a space's rules: bridge state, no statement and no new key version. Needs the `changeRules` rule. */
+/** Changes some of a space's rules: no statement and no new key version. Needs the `changeRules` rule. */
 export interface SpaceUpdateRulesModel {
     id: types.space.SpaceId;
     /** The rules to change, at least one; those not named stay as they are. */
-    rules: types.cloud.SpaceRulesUpdate;
+    rules: Partial<types.cloud.SpaceRules>;
 }
 
 /** What a `spaceUpdated` event (channel `context/spaces/update`, and `space` for the backend) says changed. */
