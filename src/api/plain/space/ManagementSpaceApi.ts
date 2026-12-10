@@ -18,7 +18,11 @@ import { AuthorizationDetector } from "../../../service/auth/AuthorizationDetect
 import { AuthorizationHolder } from "../../../service/auth/AuthorizationHolder";
 import * as types from "../../../types";
 
-/** What an application's backend reads of spaces. It changes neither recipients nor keys, and can only delete. */
+/**
+ * What an application's backend reads of spaces. It changes neither recipients nor keys - those move only by a
+ * recipient's statement - but may set roles and rules, which are the bridge's state (under the `space:write` scope),
+ * and delete.
+ */
 export class ManagementSpaceApi extends ManagementBaseApi implements managementSpaceApi.ISpaceApi {
     
     constructor(
@@ -40,6 +44,7 @@ export class ManagementSpaceApi extends ManagementBaseApi implements managementS
             lastModificationDate: space.lastModificationDate,
             groups: space.groups,
             users: space.users,
+            rules: space.rules,
             keyVersion: space.keyVersion,
             keyIsStale: view.keyIsStale,
             publicMeta: space.publicMeta,
@@ -57,6 +62,20 @@ export class ManagementSpaceApi extends ManagementBaseApi implements managementS
         this.validateScope("space");
         const page = await this.spaceService.listSpaces(this.getPlainUser(), model.contextId, model, "createDate");
         return {count: page.count, list: page.list.map(x => ManagementSpaceApi.convertSpace(x))};
+    }
+    
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH", "SPACE_LAST_MANAGER"]})
+    async changeRoles(model: managementSpaceApi.ChangeSpaceRolesModel): Promise<types.core.OK> {
+        this.validateScope("space:write");
+        await this.spaceService.setRoles(this.getPlainUser(), model.spaceId, model.changes);
+        return "OK";
+    }
+    
+    @ApiMethod({errorCodes: ["INSUFFICIENT_SCOPE", "SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH"]})
+    async changeRules(model: managementSpaceApi.ChangeSpaceRulesModel): Promise<types.core.OK> {
+        this.validateScope("space:write");
+        await this.spaceService.updateRules(this.getPlainUser(), model.spaceId, model.rules);
+        return "OK";
     }
     
     @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST"] })

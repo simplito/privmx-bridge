@@ -16,15 +16,15 @@ import * as types from "../../../types";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { ContextApiClient } from "../../../api/main/context/ContextApiClient";
 import {
-    additionOf, buildTree, commitAgainst, creationStatement, PlanOp, registerUserKey, removalOf, rolesCommitAgainst, rotationGrantEdge, rotationStatement,
+    additionOf, buildTree, commitAgainst, creationStatement, PlanOp, registerUserKey, removalOf, rotationGrantEdge, rotationStatement,
     rungsFor, ServedGroup, useRealNodeKeys,
 } from "../../testUtils/TreeFixtures";
 import { TreeMath } from "../../../service/cloud/keytree/TreeMath";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 /**
- * The roster commits that are not an addition or a removal: a change of role, and a reseat. And the group's roster
- * rules, each tried by a member the rule allows and by one it does not.
+ * What is not an addition or a removal: a change of role (bridge state, not a commit), and a reseat. And the
+ * group's roster rules, each tried by a member the rule allows and by one it does not.
  */
 
 const SEATING = ["janek", "bob", "carol"];
@@ -54,16 +54,26 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
         await this.setRoles(groupId, me, [bob], []);
         const promoted = await this.read(groupId);
         assert(promoted.managers.includes(bob) && !promoted.users.includes(bob), "bob should be a manager, and only that");
-        assert(promoted.rosterVersion === 2, `a role change moves the roster version, got ${promoted.rosterVersion}`);
+        assert(promoted.rosterVersion === 1, `a role change moves no roster version, got ${promoted.rosterVersion}`);
         assert(promoted.keyVersion === 1, "a role change opens no epoch");
-        assert(promoted.treeCommit!.op === "roles" && promoted.treeCommit!.seq === 2, "the latest statement should be the role change");
-        assert(JSON.stringify(promoted.treeCommit!.addedManagers) === JSON.stringify([bob]), "the statement names who became a manager");
-        assert(promoted.treeCommit!.path.length === 0, "no node moves");
+        assert(promoted.treeCommit!.seq === 1, "a role change signs no statement");
         
         await this.setRoles(groupId, me, [], [bob]);
         const demoted = await this.read(groupId);
         assert(demoted.users.includes(bob) && !demoted.managers.includes(bob), "bob should be a user again");
-        assert(JSON.stringify(demoted.treeCommit!.addedUsers) === JSON.stringify([bob]), "the statement names who became a user");
+    }
+    
+    @Test()
+    async shouldLandARoleChangeAndAnAdditionRacingEachOther() {
+        // Both write the group's users and managers, in transactions: whichever lands second re-reads the first's
+        // (a write conflict, run again), so neither loses the other's change.
+        const groupId = await this.createGroup();
+        const before = await this.read(groupId);
+        await Promise.all([this.setRoles(groupId, me, [bob], []), this.add(groupId, me, dave)]);
+        const after = await this.read(groupId);
+        assert(after.users.includes(dave) && !after.managers.includes(dave), `dave should have joined as a user: ${JSON.stringify([after.users, after.managers])}`);
+        assert(after.managers.includes(bob) && !after.users.includes(bob), `bob should be a manager: ${JSON.stringify([after.users, after.managers])}`);
+        assert(after.rosterVersion === before.rosterVersion + 1, "only the addition moves the roster version");
     }
     
     @Test()
@@ -84,21 +94,10 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
         const groupId = await this.createGroup();
         // Bob is a user, and the rules leave roles to managers.
         await shouldThrowErrorWithCode2(() => this.setRoles(groupId, bob, [bob], []), "ACCESS_DENIED");
-        // Naming nobody who changes lists is refused before anything is signed for.
-        await shouldThrowErrorWithCode2(() => this.setRoles(groupId, me, [me], []), "INVALID_PARAMS");
+        // Naming nobody who changes lists is done already (a retry after a lost reply); somebody who is no member is refused.
+        await this.setRoles(groupId, me, [me], []);
         await shouldThrowErrorWithCode2(() => this.setRoles(groupId, me, [dave], []), "INVALID_PARAMS");
-        // The statement must say what the request does.
-        const served = await this.read(groupId, me, "plan");
-        await shouldThrowErrorWithCode2(() => this.apis.contextApi.groupSetRoles({
-            id: groupId,
-            changes: [{userId: bob, role: "manager"}],
-            keyId: `group-key-${served.keyVersion}` as types.core.KeyId,
-            data: "roster" as types.group.GroupData,
-            commit: rolesCommitAgainst(served as unknown as ServedGroup, me, [], [carol]),
-            expectedKeyVersion: served.keyVersion,
-            expectedRosterVersion: served.rosterVersion,
-        }), "GROUP_TREE_INVALID");
-        assert((await this.read(groupId)).rosterVersion === 1, "nothing refused may land");
+        assert(!(await this.read(groupId)).managers.includes(bob), "nothing refused may land");
     }
     
     @Test()
@@ -186,15 +185,9 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
     }
     
     private async setRoles(groupId: types.group.GroupId, as: types.cloud.UserId, toManagers: types.cloud.UserId[], toUsers: types.cloud.UserId[]) {
-        const served = await this.read(groupId, as, "plan");
         const res = await (await this.apiOf(as)).groupSetRoles({
             id: groupId,
             changes: [...toManagers.map(userId => ({userId, role: "manager" as const})), ...toUsers.map(userId => ({userId, role: "user" as const}))],
-            keyId: `group-key-${served.keyVersion}` as types.core.KeyId,
-            data: "roster" as types.group.GroupData,
-            commit: rolesCommitAgainst(served as unknown as ServedGroup, as, toUsers, toManagers),
-            expectedKeyVersion: served.keyVersion,
-            expectedRosterVersion: served.rosterVersion,
         });
         assert(res === "OK", "groupSetRoles did not return OK");
     }
@@ -289,7 +282,8 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
             privateMeta: "PRIV" as types.group.GroupData,
             keyId: "group-key-1" as types.core.KeyId,
             tree: tree,
-            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers, policy}),
+            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers}),
+            policy: policy,
         });
         return res.groupId;
     }

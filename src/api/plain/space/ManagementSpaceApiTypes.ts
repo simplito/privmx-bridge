@@ -24,10 +24,12 @@ export interface Space {
     createDate: types.core.Timestamp;
     /** Last modification date */
     lastModificationDate: types.core.Timestamp;
-    /** Groups the space's key is wrapped for, with the group epoch (and its public key) the current key was wrapped to */
-    groups: {groupId: types.group.GroupId; role: types.cloud.ContainerRole; groupKeyVersion: number; groupPubKey: types.cloud.GroupPubKey}[];
-    /** Users the space's key is wrapped for */
-    users: {userId: types.cloud.UserId; pubKey: types.cloud.UserPubKey; role: types.cloud.ContainerRole}[];
+    /** Groups the space's key is wrapped for, with the group epoch (and its public key) the current key was wrapped to, and their roles */
+    groups: types.cloud.SpaceRosterGroup[];
+    /** Users the space's key is wrapped for, and their roles */
+    users: types.cloud.SpaceRosterUser[];
+    /** The space's rules: who of its recipients may do what (see `types.cloud.SpaceRules`) */
+    rules: types.cloud.SpaceRules;
     /** Current version of the space's key: what a write has to have been made under */
     keyVersion: number;
     /** True when a recipient group has moved past the epoch the current key was wrapped to */
@@ -61,6 +63,20 @@ export interface ListSpacesResult {
 export interface DeleteSpaceModel {
     /** Space's ID */
     spaceId: types.space.SpaceId;
+}
+
+export interface ChangeSpaceRolesModel {
+    /** Space's ID */
+    spaceId: types.space.SpaceId;
+    /** Recipients ({groupId} or {userId}) with their new roles, each at most once; when none changes, nothing is written */
+    changes: types.cloud.SpaceRoleChange[];
+}
+
+export interface ChangeSpaceRulesModel {
+    /** Space's ID */
+    spaceId: types.space.SpaceId;
+    /** The rules to change, at least one; those not named stay as they are */
+    rules: Partial<types.cloud.SpaceRules>;
 }
 
 export interface SpaceCreatedEvent {
@@ -101,6 +117,22 @@ export interface ISpaceApi {
     * @returns List of spaces
     */
     listSpaces(model: ListSpacesModel): Promise<ListSpacesResult>;
+    
+    /**
+    * Changes the roles of recipients of a space, whatever the space's own rules say. Needs the `space:write` scope.
+    * A space keeps at least one manager
+    * @param model Space's ID, recipients with their new roles
+    * @returns "OK"
+    */
+    changeRoles(model: ChangeSpaceRolesModel): Promise<types.core.OK>;
+    
+    /**
+    * Changes the rules of a space it names, whatever the space's own rules say; the others stay. Needs the
+    * `space:write` scope
+    * @param model Space's ID, the rules to change (at least one)
+    * @returns "OK"
+    */
+    changeRules(model: ChangeSpaceRulesModel): Promise<types.core.OK>;
     
     /**
     * Deletes the space with given ID

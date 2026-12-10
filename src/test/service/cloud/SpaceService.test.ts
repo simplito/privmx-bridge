@@ -124,7 +124,7 @@ it("refuses a statement dated off the bridge's clock, as a group statement is", 
     const check = (date: number) => {
         try {
             SpaceService.assertStatement({...st, date}, {spaceId: "s" as types.space.SpaceId, contextId: "c" as types.context.ContextId, op: "create", keyVersion: 1,
-                after: {groups: [], users: []}, caller: {userId: alice, pubKey: pub, ownGroupIds: []}, managerOnly: true});
+                after: {groups: [], users: []}, caller: {userId: alice, pubKey: pub, ownGroupIds: []}});
         }
         catch (e) {
             return AppException.is(e, "SPACE_STATEMENT_INVALID") ? String(e.data) : "other";
@@ -371,10 +371,11 @@ describe("an archive page is capped by rows, and carries whole versions only", (
     });
 });
 
-describe("pruning and repair rungs ride on a rotation, a manager's only", () => {
+describe("pruning and repair rungs ride on a rotation, a manager's only (the bridge's role, not a signed one)", () => {
     const user = (userId: types.cloud.UserId, role: "user"|"manager") => ({userId, pubKey: pub, role});
     // Key version 4 now; the rotation makes 5, whose own rungs are the canonical ones.
-    const space = {id: "s1", contextId: "c", keyVersion: 4, keysPrunedBelow: 0, version: 7, groups: [], users: [user(alice, "manager"), user(bob, "user")]} as unknown as db.space.Space;
+    const space = {id: "s1", contextId: "c", keyVersion: 4, keysPrunedBelow: 0, version: 7, groups: [], users: [user(alice, "manager"), user(bob, "user")],
+        rules: SpaceService.DEFAULT_RULES} as unknown as db.space.Space;
     const rungsOf = (v: number) => LadderMath.rungSpansFor(v, 1).map(span => ({atKeyVersion: span.at, targetKeyVersion: span.target, data: RUNG}));
     const repair = (at: number, target: number) => ({atKeyVersion: at, targetKeyVersion: target, data: RUNG});
     
@@ -404,7 +405,7 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
         });
         const run = async (extra: {prune?: boolean, repairRungs?: types.cloud.SpaceRung[]}) => {
             const original = SpaceService.assertStatement;
-            SpaceService.assertStatement = () => standing;
+            SpaceService.assertStatement = () => undefined;
             try {
                 await created.rotateKey({} as never, {
                     id: space.id, keyId: "k5" as types.core.KeyId, keys: [entry(5, {userId: alice}), entry(5, {userId: bob})], rungs: rungsOf(5), expectedKeyVersion: 4,
@@ -417,7 +418,7 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
         };
         return {run, done, changes: () => changes, created};
     }
-    const invalidStatement = (e: unknown) => AppException.is(e, "SPACE_STATEMENT_INVALID");
+    const invalidStatement = (e: unknown) => AppException.is(e, "ACCESS_DENIED");
     
     it("a removal planned on a stale key version is told so, before whether its recipients are still in", async () => {
         const {created, done} = rotation("manager");
@@ -427,13 +428,13 @@ describe("pruning and repair rungs ride on a rotation, a manager's only", () => 
         assert.deepStrictEqual(done, []);
     });
     
-    it("SECURITY: prune from a non-manager's standing is refused, before any budget is spent", async () => {
+    it("SECURITY: prune by a non-manager is refused, before any budget is spent", async () => {
         const {run, done} = rotation("user");
         await assert.rejects(() => run({prune: true}), invalidStatement);
         assert.deepStrictEqual(done, []);
     });
     
-    it("SECURITY: repair rungs from a non-manager's standing are refused", async () => {
+    it("SECURITY: repair rungs by a non-manager are refused", async () => {
         const {run, done} = rotation("user");
         await assert.rejects(() => run({repairRungs: [repair(4, 3)]}), invalidStatement);
         assert.deepStrictEqual(done, []);
@@ -531,5 +532,151 @@ describe("the spaces naming a group are read projected and a batch at a time", (
         assert.ok(asked[0].options.batchSize! > 0, "a cursor batch, not one array");
         const fields = Object.keys(asked[0].options.projection!);
         assert.ok(!fields.includes("publicMeta") && !fields.includes("privateMeta") && !fields.includes("statement"), "no metadata nor statement");
+    });
+});
+
+describe("a space's rules and roles are the bridge's", () => {
+    const user = (userId: types.cloud.UserId, role: "user"|"manager") => ({userId, pubKey: pub, role});
+    const group = (groupId: types.group.GroupId, role: "user"|"manager") => ({groupId, role, groupKeyVersion: 1, groupPubKey: "k" as types.cloud.GroupPubKey});
+    const base = {id: "s1", contextId: "c", keyVersion: 4, version: 7, groups: [group(g1, "user")], users: [user(alice, "manager"), user(bob, "user")],
+        rules: SpaceService.DEFAULT_RULES} as unknown as db.space.Space;
+    
+    /** A service whose `load` serves `space` to `caller` (undefined: the backend), and whose writes are recorded. */
+    function service(space: db.space.Space, caller?: {userId: types.cloud.UserId, role: "user"|"manager"}) {
+        const writes: {modifier: unknown, changes: Partial<db.space.Space>}[] = [];
+        const events: string[] = [];
+        const created = new SpaceService(null as never, null as never, "h" as types.core.Host, null as never, null as never,
+            {sendUpdatedSpace: (_s: unknown, kind: string) => events.push(kind)} as never, null as never, {} as Config);
+        Object.assign(created, {
+            load: async () => ({space, caller: caller && {userId: caller.userId, pubKey: pub, ownGroupIds: [], role: caller.role}}),
+            write: async (_space: unknown, modifier: unknown, changes: Partial<db.space.Space>) => {
+                writes.push({modifier, changes});
+                return {...space, ...changes};
+            },
+        });
+        return {created, writes, events};
+    }
+    const denied = (e: unknown) => AppException.is(e, "ACCESS_DENIED");
+    
+    it("rules: managers is a manager, members any recipient, nobody nobody", () => {
+        const rules = {...SpaceService.DEFAULT_RULES, addUserRecipients: "members", removeRecipients: "nobody"} as const;
+        SpaceService.requireRules({rules}, "user", "addUserRecipients", "rotateKey");
+        SpaceService.requireRules({rules}, "manager", "changeRoles", "editPublicMeta");
+        assert.throws(() => SpaceService.requireRules({rules}, "user", "changeRoles"), denied);
+        assert.throws(() => SpaceService.requireRules({rules}, "manager", "removeRecipients"), denied);
+        // The defaults are what a space allowed before it had rules: any recipient rotates, a manager does the rest.
+        assert.deepStrictEqual(SpaceService.DEFAULT_RULES, {addGroupRecipients: "managers", addUserRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
+            changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"});
+    });
+    
+    it("sets roles under changeRoles, signs nothing, moves no key, and says rolesChanged", async () => {
+        const {created, writes, events} = service(base, {userId: alice, role: "manager"});
+        await created.setRoles({} as never, base.id, [{groupId: g1, role: "manager"}, {userId: bob, role: "manager"}]);
+        assert.deepStrictEqual(Object.keys(writes[0].changes).sort(), ["groups", "users"]);
+        assert.deepStrictEqual([writes[0].changes.groups![0].role, writes[0].changes.users!.map(u => u.role)], ["manager", ["manager", "manager"]]);
+        assert.strictEqual(writes[0].modifier, alice);
+        assert.deepStrictEqual(events, ["rolesChanged"]);
+        const plain = service(base, {userId: bob, role: "user"});
+        await assert.rejects(plain.created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]), denied);
+        assert.deepStrictEqual(plain.writes, []);
+    });
+    
+    it("refuses a role change leaving no manager or naming a non-recipient or one twice", async () => {
+        const {created, writes} = service(base, {userId: alice, role: "manager"});
+        await assert.rejects(created.setRoles({} as never, base.id, [{userId: alice, role: "user"}]), (e: unknown) => AppException.is(e, "SPACE_LAST_MANAGER"));
+        await assert.rejects(created.setRoles({} as never, base.id, [{userId: "carol" as types.cloud.UserId, role: "user"}]), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
+        await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}, {userId: bob, role: "user"}]), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
+        assert.deepStrictEqual(writes, []);
+    });
+    
+    it("a role change that changes nothing is done already: OK, no write, no event (a retry after a lost reply)", async () => {
+        const {created, writes, events} = service(base, {userId: alice, role: "manager"});
+        assert.strictEqual(await created.setRoles({} as never, base.id, [{groupId: g1, role: "user"}, {userId: alice, role: "manager"}]), base);
+        assert.deepStrictEqual([writes, events], [[], []]);
+    });
+    
+    it("a role or rule change losing the version race to another write runs again on a fresh read", async () => {
+        const {created, events} = service(base, {userId: alice, role: "manager"});
+        let attempts = 0;
+        Object.assign(created, {write: async (space: db.space.Space, _modifier: unknown, changes: Partial<db.space.Space>) => {
+            if (++attempts < 3) {
+                throw new AppException("SPACE_VERSION_MISMATCH");
+            }
+            return {...space, ...changes};
+        }});
+        const load = (created as unknown as {load: (...args: unknown[]) => Promise<unknown>}).load;
+        const fresh: unknown[] = [];
+        Object.assign(created, {load: (...args: unknown[]) => {
+            fresh.push(args[3]);
+            return load(...args);
+        }});
+        await created.updateRules({} as never, base.id, {editPublicMeta: "members"});
+        assert.deepStrictEqual([attempts, events], [3, ["rulesUpdated"]]);
+        // A retry reads the space anew, never a read shared with a concurrent one.
+        assert.deepStrictEqual(fresh, [false, true, true]);
+        // Past the last attempt the mismatch is passed on.
+        attempts = -10;
+        await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]), (e: unknown) => AppException.is(e, "SPACE_VERSION_MISMATCH"));
+    });
+    
+    it("SECURITY: the backend sets roles and rules whatever the space's rules say, but keeps a manager", async () => {
+        const closed = {...base, rules: {...SpaceService.DEFAULT_RULES, changeRoles: "nobody", changeRules: "nobody"}} as db.space.Space;
+        const {created, writes, events} = service(closed);
+        const backend = {type: "plain", solutions: []} as never;
+        await created.setRoles(backend, base.id, [{userId: bob, role: "manager"}]);
+        await created.updateRules(backend, base.id, SpaceService.DEFAULT_RULES);
+        assert.deepStrictEqual(writes.map(w => w.modifier), [undefined, undefined]);
+        assert.deepStrictEqual(events, ["rolesChanged", "rulesUpdated"]);
+        await assert.rejects(created.setRoles(backend, base.id, [{userId: alice, role: "user"}]), (e: unknown) => AppException.is(e, "SPACE_LAST_MANAGER"));
+        // Any other executor without a caller (a context executor) is refused: only the backend skips the rules.
+        const contextExecutor = {type: "context", contextId: "c"} as never;
+        await assert.rejects(created.setRoles(contextExecutor, base.id, [{userId: bob, role: "user"}]), denied);
+        await assert.rejects(created.updateRules(contextExecutor, base.id, {editPublicMeta: "members"}), denied);
+        assert.strictEqual(writes.length, 2);
+        // A recipient is held to them.
+        await assert.rejects(service(closed, {userId: alice, role: "manager"}).created.updateRules({} as never, base.id, SpaceService.DEFAULT_RULES), denied);
+    });
+    
+    it("a rules update changes only the rules it names, in the space's compare-and-swap'd write; naming none is refused", async () => {
+        const stored = {...base, rules: {...SpaceService.DEFAULT_RULES, editPrivateMeta: "members"}} as db.space.Space;
+        const {created, writes} = service(stored, {userId: alice, role: "manager"});
+        const changed = await created.updateRules({} as never, base.id, {editPublicMeta: "nobody", rotateKey: "managers"});
+        assert.deepStrictEqual(writes[0].changes, {rules: {...SpaceService.DEFAULT_RULES, editPrivateMeta: "members", editPublicMeta: "nobody", rotateKey: "managers"}});
+        assert.deepStrictEqual(changed.rules, writes[0].changes.rules);
+        await assert.rejects(created.updateRules({} as never, base.id, {}), (e: unknown) => AppException.is(e, "INVALID_PARAMS"));
+        assert.strictEqual(writes.length, 1);
+    });
+    
+    it("adding a group takes addGroupRecipients, a user addUserRecipients, both kinds both; nobody refuses a manager too", async () => {
+        const add = (created: SpaceService, recipients: types.cloud.SpaceRecipient[]) => created.addRecipients({} as never, {id: base.id, recipients, keys: [],
+            statement: {} as types.cloud.SpaceStatement});
+        const groupR = {groupId: g2, role: "user" as const};
+        const userR = {userId: "carol" as types.cloud.UserId, pubKey: pub, role: "user" as const};
+        const noGroups = service({...base, rules: {...SpaceService.DEFAULT_RULES, addGroupRecipients: "nobody"}} as db.space.Space, {userId: alice, role: "manager"});
+        await assert.rejects(add(noGroups.created, [groupR]), denied);
+        await assert.rejects(add(noGroups.created, [userR, groupR]), denied, "a mixed request needs both rules");
+        const noUsers = service({...base, rules: {...SpaceService.DEFAULT_RULES, addUserRecipients: "nobody"}} as db.space.Space, {userId: alice, role: "manager"});
+        await assert.rejects(add(noUsers.created, [userR]), denied);
+        await assert.rejects(add(noUsers.created, [groupR, userR]), denied, "a mixed request needs both rules");
+        // Users open to members, groups not: a plain recipient adds a user, not a group, and not both.
+        const users = service({...base, rules: {...SpaceService.DEFAULT_RULES, addUserRecipients: "members"}} as db.space.Space, {userId: bob, role: "user"});
+        await assert.rejects(add(users.created, [groupR]), denied);
+        await assert.rejects(add(users.created, [userR, groupR]), denied);
+        // Past the rules a call goes on to its recipients (here: no space repository to resolve them with).
+        await assert.rejects(add(users.created, [userR]), (e: unknown) => !denied(e));
+        assert.deepStrictEqual([noGroups.writes, noUsers.writes, users.writes], [[], [], []]);
+    });
+    
+    it("each change takes its rule: metadata, adding a manager, removing one", async () => {
+        const open = {...base, publicMetaVersion: 1, rules: {...SpaceService.DEFAULT_RULES, editPublicMeta: "members", addUserRecipients: "members", removeRecipients: "members"}} as unknown as db.space.Space;
+        const {created, writes} = service(open, {userId: bob, role: "user"});
+        await created.updateMeta({} as never, {id: base.id, meta: "AA==" as types.space.SpaceData, version: 1}, "publicMeta");
+        assert.strictEqual(writes.length, 1);
+        await assert.rejects(created.updateMeta({} as never, {id: base.id, meta: "AA==" as types.space.SpaceData, version: 1}, "privateMeta"), denied);
+        // A manager handed out or taken away takes changeRoles too.
+        await assert.rejects(created.addRecipients({} as never, {id: base.id, recipients: [{userId: "carol" as types.cloud.UserId, pubKey: pub, role: "manager"}], keys: [],
+            statement: {} as types.cloud.SpaceStatement}), denied);
+        await assert.rejects(created.rotateKey({} as never, {id: base.id, keyId: "k" as types.core.KeyId, keys: [], rungs: [], expectedKeyVersion: 4, users: [alice],
+            statement: {} as types.cloud.SpaceStatement}, "context/spaceRemoveRecipients"), denied);
     });
 });

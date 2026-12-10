@@ -33,3 +33,29 @@ it("a page is read as documents, not as one `$facet` document that a page of lar
         [match, {$count: "count"}],
     ]);
 });
+
+it("SECURITY: a read inside a transaction is never shared with another, while reads outside one still are", async () => {
+    const asked: (mongodb.ClientSession|undefined)[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => release = resolve);
+    const collection = {
+        findOne: async (_filter: unknown, options: {session?: mongodb.ClientSession}) => {
+            asked.push(options.session);
+            await gate;
+            return {_id: "g"};
+        },
+        collectionName: "test",
+    } as unknown as mongodb.Collection<any>;
+    const cache = new Map<string, unknown>();
+    const services = [{time: () => undefined}, {addDbRequest: () => undefined}] as const;
+    const repo = (session?: mongodb.ClientSession) => new MongoObjectRepository<string, {id: string}>(collection, "id", session,
+        services[0] as never, services[1] as never, "test", cache);
+    const session = {} as mongodb.ClientSession;
+    const reads = [repo().get("g"), repo(session).get("g"), repo().get("g")];
+    release();
+    const results = await Promise.all(reads);
+    assert.deepStrictEqual(results.map(r => r?.id), ["g", "g", "g"]);
+    // One query shared by the two reads outside a transaction, one of its own for the transaction's.
+    assert.strictEqual(asked.length, 2);
+    assert.deepStrictEqual([asked[0], asked[1]], [undefined, session]);
+});

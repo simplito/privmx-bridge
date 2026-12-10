@@ -14,7 +14,6 @@ import { Crypto } from "../../../utils/crypto/Crypto";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { ByteWriter } from "./ByteWriter";
 import { HashableTree, TreeHash } from "./TreeHash";
-import { AppException } from "../../../api/AppException";
 
 export type StatementProblem =
     | {kind: "BAD_COMMIT_STATEMENT", field: string}
@@ -36,9 +35,6 @@ export interface ExpectedStatement {
     groupPubKey: types.cloud.GroupPubKey;
     rosterVersion: number;
     rosterHash: Buffer;
-    /** `CommitStatement.rulesHash` of the group's rules after the commit: the stored ones, or those a creation or
-     *  a policy commit carries. */
-    policyHash: Buffer;
     /** The tree after the commit: the statement's `treeHash` and each path entry's `subtreeHash` are read off it. */
     tree: HashableTree;
     committer: types.cloud.UserId;
@@ -47,8 +43,7 @@ export interface ExpectedStatement {
     committerSeat: number;
     /** The refreshed nodes as submitted in the transition, in submitted order. */
     path: {nodeIndex: number, generation: number, publicKey: types.core.EccPubKey}[];
-    addedUsers: types.cloud.UserId[];
-    addedManagers: types.cloud.UserId[];
+    added: types.cloud.UserId[];
     removed: types.cloud.UserId[];
 }
 
@@ -73,15 +68,15 @@ export class CommitStatement {
         return !Number.isSafeInteger(date) || date < notBefore || date < now - tolerance || date > Math.max(now + tolerance, notBefore);
     }
     
-    static readonly OP_CODES: Record<types.cloud.GroupTreeCommitOp, number> = {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, policy: 6, roles: 7, reseat: 8};
+    /** 6 and 7 were the signed `policy` and `roles` ops; they stay unused. */
+    static readonly OP_CODES: Record<types.cloud.GroupTreeCommitOp, number> = {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, reseat: 8};
     
-    /** Every rule in the order `rulesHash` signs them. */
     static readonly RULE_FIELDS = ["addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
         "editPublicMeta", "editPrivateMeta"] as const;
     
     /**
      * Whether `value` is a rules object: exactly the eight rules, each a valid value. A group stored before the rules
-     * format holds something else under `policy`; it is refused with `GROUP_RULES_UNSUPPORTED`, never hashed.
+     * format holds something else under `policy`; it is refused with `GROUP_RULES_UNSUPPORTED`.
      */
     static isRules(value: unknown): value is types.cloud.GroupRules {
         if (typeof value !== "object" || value === null || Object.keys(value).length !== CommitStatement.RULE_FIELDS.length) {
@@ -91,28 +86,11 @@ export class CommitStatement {
         return CommitStatement.RULE_FIELDS.every(field => record[field] === "managers" || record[field] === "members" || record[field] === "nobody");
     }
     
-    /** What a client fills in for a rule it does not set, before signing. The bridge never fills anything in. */
+    /** The rules of a group created without any. */
     static readonly DEFAULT_RULES: types.cloud.GroupRules = Object.freeze({
         addMembers: "managers", removeMembers: "managers", replaceMemberKeys: "managers", changeRoles: "managers", changeRules: "managers",
         changeVisibility: "managers", editPublicMeta: "managers", editPrivateMeta: "managers",
     });
-    
-    /**
-     * `PH`: what every statement signs of the group's rules, and the creator. `H("pmx-group-rules-v1\0" ||
-     * lp(creator) || lp(addMembers) || lp(removeMembers) || lp(replaceMemberKeys) || lp(changeRoles) ||
-     * lp(changeRules) || lp(changeVisibility) || lp(editPublicMeta) || lp(editPrivateMeta))`. The creator holds no privilege; it is bound so a genesis cannot be replayed as another's.
-     * Anything but rules (a 3.1.0 group's policy) is refused with `GROUP_RULES_UNSUPPORTED`.
-     */
-    static rulesHash(rules: unknown, creator: types.cloud.UserId): Buffer {
-        if (!CommitStatement.isRules(rules)) {
-            throw new AppException("GROUP_RULES_UNSUPPORTED");
-        }
-        const writer = new ByteWriter().tag("pmx-group-rules-v1").lp(creator);
-        for (const field of CommitStatement.RULE_FIELDS) {
-            writer.lp(rules[field]);
-        }
-        return Crypto.sha256(writer.bytes());
-    }
     
     /**
      * A group's id, derived rather than generated: lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`.
@@ -123,11 +101,12 @@ export class CommitStatement {
         return Crypto.sha256(new ByteWriter().tag("pmx-group-id").lp(contextId).lp(resourceId).bytes()).toString("hex") as types.group.GroupId;
     }
     
-    /** `SB` — the bytes the committer signs (the signature is over their SHA-256). */
+    /** `SB` — the bytes the committer signs (the signature is over their SHA-256). `-v2`: roles and rules left the
+     *  statement, so no v1 statement verifies as a v2 one. */
     static signedBytes(cs: Omit<types.cloud.GroupTreeCommitStatement, "signature">): Buffer {
         const prevDigest = Buffer.from(cs.prevDigest, "hex");
         const writer = new ByteWriter()
-            .tag("pmx-tree-commit")
+            .tag("pmx-tree-commit-v2")
             .lp(cs.groupId)
             .u32(cs.treeVersion)
             .u64(cs.seq)
@@ -140,7 +119,6 @@ export class CommitStatement {
             .u64(cs.rosterVersion)
             .raw(Buffer.from(cs.rosterHash, "hex"))
             .raw(Buffer.from(cs.treeHash, "hex"))
-            .raw(Buffer.from(cs.policyHash, "hex"))
             .lp(cs.committer)
             .lp(cs.committerPubKey)
             .u32(cs.committerSeat)
@@ -148,7 +126,7 @@ export class CommitStatement {
         for (const entry of cs.path) {
             writer.u32(entry.nodeIndex).u32(entry.generation).lp(entry.publicKey).raw(Buffer.from(entry.subtreeHash, "hex"));
         }
-        for (const list of [cs.addedUsers, cs.addedManagers, cs.removed]) {
+        for (const list of [cs.added, cs.removed]) {
             writer.u32(list.length);
             list.forEach(userId => writer.lp(userId));
         }
@@ -203,14 +181,7 @@ export class CommitStatement {
         if (!CommitStatement.isHash(cs.rosterHash) || cs.rosterHash !== expected.rosterHash.toString("hex")) {
             bad("rosterHash");
         }
-        if (!CommitStatement.isHash(cs.policyHash) || cs.policyHash !== expected.policyHash.toString("hex")) {
-            bad("policyHash");
-        }
-        // The rules travel with exactly the ops that set them; anywhere else they would be served as if signed.
-        if ((cs.policy !== undefined) !== (expected.op === "create" || expected.op === "policy")) {
-            bad("policy");
-        }
-        for (const field of ["addedUsers", "addedManagers", "removed"] as const) {
+        for (const field of ["added", "removed"] as const) {
             if (!CommitStatement.sameList(cs[field], TreeHash.sortedUnique(expected[field]))) {
                 bad(field);
             }
@@ -246,7 +217,7 @@ export class CommitStatement {
      */
     static checkStoredState(
         group: {treeCommitSeq?: number, keyVersion: number, groupPubKey: types.cloud.GroupPubKey, rosterVersion: number,
-            users: string[], managers: string[], creator: types.cloud.UserId, policy?: unknown},
+            users: string[], managers: string[]},
         tree: types.cloud.GroupTreeState,
         statements: Map<number, types.cloud.GroupTreeCommitStatement>,
     ): string[] {
@@ -259,11 +230,8 @@ export class CommitStatement {
         if (latest.treeHash !== TreeHash.treeHash(TreeHash.of(tree), hashes).toString("hex")) {
             problems.push("the tree does not hash to the latest statement's treeHash");
         }
-        if (latest.rosterHash !== TreeHash.rosterHash(group.users, group.managers).toString("hex")) {
-            problems.push("the roster does not hash to the latest statement's rosterHash");
-        }
-        if (latest.policyHash !== CommitStatement.rulesHash(group.policy, group.creator).toString("hex")) {
-            problems.push("the stored rules do not hash to the latest statement's policyHash");
+        if (latest.rosterHash !== TreeHash.rosterHash([...group.users, ...group.managers]).toString("hex")) {
+            problems.push("the members do not hash to the latest statement's rosterHash");
         }
         if (latest.keyVersion !== group.keyVersion || latest.groupPubKey !== group.groupPubKey || latest.rosterVersion !== group.rosterVersion) {
             problems.push("the latest statement names another epoch, grant key or roster version");

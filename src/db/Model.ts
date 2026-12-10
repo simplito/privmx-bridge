@@ -216,15 +216,17 @@ export namespace space {
         lastModificationDate: types.core.Timestamp;
         /** `groupKeyVersion`: the group's epoch the current key version was wrapped to. Behind the group's
          *  current epoch means the key is stale. */
-        groups: types.cloud.SpaceStatementGroup[];
-        users: types.cloud.SpaceStatementUser[];
+        groups: types.cloud.SpaceRosterGroup[];
+        users: types.cloud.SpaceRosterUser[];
+        rules: types.cloud.SpaceRules;
         keyId: types.core.KeyId;
         keyVersion: number;
         /** The key version of the last pruning rotation, 0 before any: wraps of versions below it are gone. */
         keysPrunedBelow: number;
         /** The seq of `statement`. */
         seq: number;
-        /** The last signed statement: its `rosterHash` binds `groups` and `users`, its `keyVersion` is this one. Earlier ones live in `spaceStatement`. */
+        /** The last signed statement: its `rosterHash` binds `groups` and `users` (not their roles), its `keyVersion`
+         *  is this one. Earlier ones live in `spaceStatement`. */
         statement: types.cloud.SpaceStatement;
         publicMeta: types.space.SpaceData;
         /** `publicMeta` decoded, when its bytes are a JSON object: what `spaceList` filters on. `null` when they
@@ -308,7 +310,7 @@ export namespace group {
         /** Who may read the group's identity key, roster and statements beside its members: nobody (absent or
          *  "members"), or every user of the context ("context"). The bridge's own setting; no statement signs it. */
         visibleTo?: types.cloud.GroupVisibility;
-        /** The group's signed rules, all eight. A group stored by Bridge 3.1.0 holds a `ContainerPolicy`, or nothing,
+        /** The group's rules, all eight. A group stored by Bridge 3.1.0 holds a `ContainerPolicy`, or nothing,
          *  here: it is refused with `GROUP_RULES_UNSUPPORTED` (`CommitStatement.isRules`). */
         policy?: types.cloud.GroupRules|types.cloud.ContainerPolicy;
         /** Public metadata plane counter. Moves only on `groupUpdatePublicMeta`, which is CAS-guarded on it —

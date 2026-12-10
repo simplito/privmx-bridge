@@ -206,10 +206,10 @@ export interface GroupTreeSelfUpdateTransition {
 }
 
 /**
- * `roles` moves members between the two lists and nothing else (`addedUsers`: now a user, `addedManagers`: now a
- * manager). `reseat` is a removal that keeps its subjects seated and on the roster (`removed`: who was reseated).
+ * `reseat` is a removal that keeps its subjects seated and on the roster (`removed`: who was reseated). Roles and
+ * rules are not signed: they grant no key, so they are the bridge's state (`groupSetRoles`, `groupUpdatePolicy`).
  */
-export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"policy"|"roles"|"reseat";
+export type GroupTreeCommitOp = "create"|"add"|"remove"|"selfUpdate"|"rotate"|"reseat";
 
 /** One node a commit re-keyed, as the committer signed it. */
 export interface GroupTreeCommitPathEntry {
@@ -241,24 +241,20 @@ export interface GroupTreeCommitStatement {
     keyVersion: number;
     groupPubKey: GroupPubKey;
     rosterVersion: number;
-    /** Hex SHA-256 of the roster after the commit. */
+    /** Hex SHA-256 of the members after the commit (`TreeHash.rosterHash`): who, not in which role. */
     rosterHash: string;
     /** Hex SHA-256 of the tree after the commit. */
     treeHash: string;
-    /** Hex `CommitStatement.rulesHash` of the group's rules after the commit, and the creator. */
-    policyHash: string;
     committer: UserId;
     /** The committer's context public key when it signed — what the signature verifies against. */
     committerPubKey: UserPubKey;
     committerSeat: number;
     /** Every node the commit set, as submitted: off-path fills ascending, then the committer's path bottom-up. */
     path: GroupTreeCommitPathEntry[];
-    addedUsers: UserId[];
-    addedManagers: UserId[];
+    /** Who an `add` seated, sorted. */
+    added: UserId[];
+    /** Who a `remove` removed or a `reseat` reseated, sorted. */
     removed: UserId[];
-    /** The group's rules after the commit, present exactly on `create` and `policy`. Not signed itself: bound by
-     *  `policyHash`, which covers every one of them. */
-    policy?: GroupRules;
     /** Base64 compact ECDSA (65 bytes) over SHA-256 of the signed bytes. */
     signature: types.core.EccSignature;
 }
@@ -317,10 +313,9 @@ export type SpaceRecipient = ({groupId: types.group.GroupId}|{userId: UserId; pu
 
 export type SpaceStatementOp = "create"|"add"|"remove"|"rotate";
 
-/** A recipient group as a space statement names it: its role and the group epoch (and key) the space wraps to. */
+/** A recipient group as a space statement names it: the group epoch (and key) the space wraps to. */
 export interface SpaceStatementGroup {
     groupId: types.group.GroupId;
-    role: ContainerRole;
     groupKeyVersion: number;
     groupPubKey: GroupPubKey;
 }
@@ -329,7 +324,40 @@ export interface SpaceStatementGroup {
 export interface SpaceStatementUser {
     userId: UserId;
     pubKey: UserPubKey;
-    role: ContainerRole;
+}
+
+/** A recipient group as the bridge stores and serves it: as signed, plus its role. */
+export type SpaceRosterGroup = SpaceStatementGroup&{role: ContainerRole};
+
+/** A recipient user as the bridge stores and serves it: as signed, plus its role. */
+export type SpaceRosterUser = SpaceStatementUser&{role: ContainerRole};
+
+/** A role change of one recipient of a space, addressed as `SpaceRecipient` addresses it (a user without its key). */
+export type SpaceRoleChange = ({groupId: types.group.GroupId}|{userId: UserId})&{role: ContainerRole};
+
+/**
+ * A space's rules: who of its recipients may do what. `members` is any recipient, directly or through a recipient
+ * group; `managers` a recipient whose role, its own or a group's it acts through, is manager; `nobody` nobody,
+ * managers included. Deleting the space is a manager's, with no rule; creating it is not gated by them (the creator
+ * picks the first recipients).
+ */
+export interface SpaceRules {
+    /** Who may add recipient groups (a manager group also needs `changeRoles`) */
+    addGroupRecipients: GroupRuleWho;
+    /** Who may add recipient users (a manager also needs `changeRoles`) */
+    addUserRecipients: GroupRuleWho;
+    /** Who may remove recipients (a manager also needs `changeRoles`) */
+    removeRecipients: GroupRuleWho;
+    /** Who may change recipients' roles */
+    changeRoles: GroupRuleWho;
+    /** Who may change these rules */
+    changeRules: GroupRuleWho;
+    /** Who may move the space to a new key without removing anybody; never `nobody`, so a stale key stays rotatable */
+    rotateKey: "managers"|"members";
+    /** Who may rewrite the public metadata */
+    editPublicMeta: GroupRuleWho;
+    /** Who may rewrite the private metadata */
+    editPrivateMeta: GroupRuleWho;
 }
 
 /**
@@ -359,7 +387,7 @@ export interface SpaceStatement {
     removedGroups: types.group.GroupId[];
     removedUsers: UserId[];
     /** Recipient groups whose key the space now wraps to a newer epoch, role unchanged: on a `remove` or `rotate`. */
-    refreshedGroups: Omit<SpaceStatementGroup, "role">[];
+    refreshedGroups: SpaceStatementGroup[];
     /** SHA-256 of the whole roster after the statement (`SpaceStatement.rosterHash`). */
     rosterHash: string;
     signer: UserId;
@@ -456,10 +484,9 @@ export interface ContextInnerPolicy {
 export type GroupRuleWho = "managers"|"members"|"nobody";
 
 /**
- * A group's own rules, signed into every commit statement (`CommitStatement.rulesHash`), one responsibility
- * each. All eight are always present: a client fills the default (`managers`) for any it does not set before
- * signing, and anything partial, unknown or outside these values is refused. An operation needs every rule whose
- * responsibility it touches, checked against the rules as they stand before it.
+ * A group's own rules, one responsibility each. A group is created with all eight (or the defaults); an update
+ * names any of them and is merged over the stored ones. Anything unknown or outside these values is refused. An
+ * operation needs every rule whose responsibility it touches, checked against the rules as they stand before it.
  *
  * Fixed besides them: any member re-keys its own path (`groupSelfUpdate`) and rotates the group key (rate-limited
  * per member); only a manager deletes the group; nobody removes themselves; a group that has managers keeps at

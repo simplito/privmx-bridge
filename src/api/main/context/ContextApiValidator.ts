@@ -64,9 +64,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             // One: the group is a grantee of itself and has exactly one grant key per epoch.
             groupKeys: this.builder.optional(this.tv.cloudGroupKeyEntrySetForNewGroup),
-            // The policy is `commit.policy`, signed into the chain by `policyHash`.
             tree: this.tv.groupTreeState,
-            commit: this.tv.groupTreeCommitStatementWithPolicy,
+            commit: this.tv.groupTreeCommitStatement,
+            policy: this.builder.optional(this.tv.groupRules),
         }));
         // One plane per method, and `createObject` is strict — so a request here structurally cannot carry the
         // other plane's envelope or the policy. That is what makes the per-plane ACL entry bound the effect
@@ -86,13 +86,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             version: this.builder.int,
         }));
-        // A policy change is a signed commit like any other: the policy is `commit.policy`, CAS-ed on both
-        // counters. The old `{id, policy}` shape is refused.
         this.registerMethod("groupUpdatePolicy", this.builder.createObject({
             id: this.tv.groupId,
-            commit: this.tv.groupTreeCommitStatementWithPolicy,
-            expectedKeyVersion: this.builder.int,
-            expectedRosterVersion: this.builder.int,
+            policy: this.tv.groupRulesUpdate,
         }));
         this.registerMethod("groupGenerateNewKey", this.builder.createObject({
             id: this.tv.groupId,
@@ -163,15 +159,7 @@ export class ContextApiValidator extends BaseValidator {
         this.registerMethod("groupReseat", removal);
         this.registerMethod("groupSetRoles", this.builder.createObject({
             id: this.tv.groupId,
-            changes: this.builder.createListWithRangeLength(this.builder.createObject({
-                userId: this.tv.cloudUserId,
-                role: this.tv.containerRole,
-            }), 1, TypesValidator.MAX_GROUP_BATCH),
-            keyId: this.tv.keyId,
-            data: this.tv.groupData,
-            commit: this.tv.groupTreeCommitStatement,
-            expectedKeyVersion: this.builder.int,
-            expectedRosterVersion: this.builder.int,
+            changes: this.tv.groupRoleChanges,
         }));
         this.registerMethod("groupSelfUpdate", this.builder.createObject({
             id: this.tv.groupId,
@@ -241,10 +229,10 @@ export class ContextApiValidator extends BaseValidator {
             keyVersion: this.builder.min(this.builder.int, 1),
             keyCommit: this.tv.sha256Hex,
             addedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
-                groupId: this.tv.groupId, role: this.tv.containerRole, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
+                groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
             }), SpaceService.MAX_RECIPIENTS),
             addedUsers: this.builder.createListWithMaxLength(this.builder.createObject({
-                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole,
+                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey,
             }), SpaceService.MAX_RECIPIENTS),
             removedGroups: this.builder.createListWithMaxLength(this.tv.groupId, SpaceService.MAX_RECIPIENTS),
             removedUsers: this.builder.createListWithMaxLength(this.tv.cloudUserId, SpaceService.MAX_RECIPIENTS),
@@ -270,6 +258,7 @@ export class ContextApiValidator extends BaseValidator {
             publicMeta: this.tv.spacePublicMeta,
             privateMeta: this.tv.spacePrivateMeta,
             statement: spaceStatement,
+            rules: this.builder.optional(this.tv.spaceRules),
         }));
         this.registerMethod("spaceGet", spaceId);
         this.registerMethod("spaceGetKeyArchive", this.builder.createObject({
@@ -316,6 +305,8 @@ export class ContextApiValidator extends BaseValidator {
             meta: meta,
             version: this.builder.min(this.builder.int, 1),
         });
+        this.registerMethod("spaceSetRoles", this.builder.createObject({id: this.tv.spaceId, changes: this.tv.spaceRoleChanges}));
+        this.registerMethod("spaceUpdateRules", this.builder.createObject({id: this.tv.spaceId, rules: this.tv.spaceRules}));
         this.registerMethod("spaceUpdatePublicMeta", metaUpdate(this.tv.spacePublicMeta));
         this.registerMethod("spaceUpdatePrivateMeta", metaUpdate(this.tv.spacePrivateMeta));
     }

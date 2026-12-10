@@ -18,6 +18,8 @@ import { StringChecker } from "../utils/StringChecker";
 import * as ByteBuffer from "bytebuffer";
 import { Crypto } from "../utils/crypto/Crypto";
 import { TreeMath } from "../service/cloud/keytree/TreeMath";
+import { CommitStatement } from "../service/cloud/keytree/CommitStatement";
+import { SpaceService } from "../service/cloud/SpaceService";
 
 export interface CustomValidatorWithLength extends AdvValidator.Types.CustomValidator, AdvValidator.Types.WithLengthValidator {
 }
@@ -99,7 +101,11 @@ export class TypesValidator {
     groupTreeAdditionTransition: Validator;
     groupTreeSelfUpdateTransition: Validator;
     groupTreeCommitStatement: ObjectValidator;
-    groupTreeCommitStatementWithPolicy: ObjectValidator;
+    groupRules: ObjectValidator;
+    groupRulesUpdate: ObjectValidator;
+    spaceRules: ObjectValidator;
+    /** `spaceSetRoles` and the backend's `space/changeRoles`: recipients addressed as `spaceAddRecipients` does, without a user's key. */
+    spaceRoleChanges: Validator;
     groupArchiveRung: Validator;
     /** A space rung (`types.cloud.SpaceRung`): one sealed 32-byte key, `iv(12) || ciphertext(32) || tag(16)`, so
      *  exactly 60 bytes decoded; anything else is no rung a reader could open, only storage spent. */
@@ -160,6 +166,8 @@ export class TypesValidator {
     prevDigest: Validator;
     groupVisibility: Validator;
     containerRole: Validator;
+    /** `groupSetRoles` and the backend's `group/changeRoles`: at least one member, each with the role it ends in. */
+    groupRoleChanges: Validator;
     spaceId: Validator;
     stringOrNull: Validator;
     numberOrNull: Validator;
@@ -398,13 +406,17 @@ export class TypesValidator {
         this.sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
         this.prevDigest = this.builder.createOneOf([this.builder.createConst(""), this.sha256Hex]);
         this.containerRole = this.builder.createEnum(["user", "manager"]);
+        this.groupRoleChanges = this.builder.createListWithRangeLength(this.builder.createObject({
+            userId: this.cloudUserId,
+            role: this.containerRole,
+        }), 1, TypesValidator.MAX_GROUP_BATCH);
         this.groupVisibility = this.builder.createEnum(["members", "context"]);
         const memberList = this.builder.createListWithMaxLength(this.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS);
         // Shape only. Whether each field says what it must is `CommitStatement.validate`'s job.
         this.groupTreeCommitStatement = this.builder.createObject({
             seq: this.builder.min(this.builder.int, 1),
             prevDigest: this.prevDigest,
-            op: this.builder.createEnum(["create", "add", "remove", "selfUpdate", "rotate", "policy", "roles", "reseat"]),
+            op: this.builder.createEnum(["create", "add", "remove", "selfUpdate", "rotate", "reseat"]),
             groupId: this.builder.maxLength(this.builder.string, 128),
             treeVersion: this.intNonNegative,
             date: this.intNonNegative,
@@ -413,7 +425,6 @@ export class TypesValidator {
             rosterVersion: this.builder.min(this.builder.int, 1),
             rosterHash: this.sha256Hex,
             treeHash: this.sha256Hex,
-            policyHash: this.sha256Hex,
             committer: this.cloudUserId,
             committerPubKey: this.cloudUserPubKey,
             committerSeat: this.intNonNegative,
@@ -423,8 +434,7 @@ export class TypesValidator {
                 publicKey: this.eccPubCompressed,
                 subtreeHash: this.sha256Hex,
             }), maxCommitNodes),
-            addedUsers: memberList,
-            addedManagers: memberList,
+            added: memberList,
             removed: memberList,
             signature: this.eccSignature,
         });
@@ -565,27 +575,23 @@ export class TypesValidator {
         this.containerPolicy = this.builder.addFields(this.containerWithoutItemPolicy, {
             item: this.builder.optional(this.itemPolicy),
         });
-        // A creation's and a policy commit's statement carries the rules it signs (`policyHash`): closed enums, all
-        // eight required, nothing else. A rule that could be left out or misspelt would hash as something no client
-        // meant to sign.
         const who = this.builder.createEnum(["managers", "members", "nobody"]);
-        const groupRules = this.builder.createObject({
-            addMembers: who,
-            removeMembers: who,
-            replaceMemberKeys: who,
-            changeRoles: who,
-            changeRules: who,
-            changeVisibility: who,
-            editPublicMeta: who,
-            editPrivateMeta: who,
+        // Any subset of a space's rules, merged over the stored ones (or the defaults at creation); a misspelt or
+        // unknown rule is refused. Whether an update names any is the service's check.
+        this.spaceRules = this.builder.createObject({
+            addGroupRecipients: this.builder.optional(who),
+            addUserRecipients: this.builder.optional(who),
+            removeRecipients: this.builder.optional(who),
+            changeRoles: this.builder.optional(who),
+            changeRules: this.builder.optional(who),
+            // Never nobody: a key nobody may rotate stays stale for good.
+            rotateKey: this.builder.optional(this.builder.createEnum(["managers", "members"])),
+            editPublicMeta: this.builder.optional(who),
+            editPrivateMeta: this.builder.optional(who),
         });
-        this.groupTreeCommitStatement = this.builder.addFields(this.groupTreeCommitStatement, {
-            policy: this.builder.optional(groupRules),
-        });
-        // Required where the op is `create` or `policy`, so the service never hashes rules nobody sent.
-        this.groupTreeCommitStatementWithPolicy = this.builder.addFields(this.groupTreeCommitStatement, {
-            policy: groupRules,
-        });
+        // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
+        this.groupRules = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, who])));
+        this.groupRulesUpdate = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, this.builder.optional(who)])));
         this.contextPolicy = this.builder.addFields(this.itemPolicy, {
             thread: this.builder.optional(this.containerPolicy),
             store: this.builder.optional(this.containerPolicy),
@@ -636,6 +642,10 @@ export class TypesValidator {
         this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
         // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
         this.spaceId = this.sha256Hex;
+        this.spaceRoleChanges = this.builder.createListWithRangeLength(this.builder.createOneOf([
+            this.builder.createObject({groupId: this.groupId, role: this.containerRole}),
+            this.builder.createObject({userId: this.cloudUserId, role: this.containerRole}),
+        ]), 1, SpaceService.MAX_RECIPIENTS);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);

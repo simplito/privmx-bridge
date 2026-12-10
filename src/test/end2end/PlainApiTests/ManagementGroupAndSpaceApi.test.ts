@@ -18,6 +18,7 @@ import { buildTree, creationStatement, registerUserKey, useRealNodeKeys } from "
 import { createStatement, signSpaceStatement } from "../../testUtils/SpaceFixtures";
 import { Roster } from "../../../service/cloud/SpaceStatement";
 import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
+import { SpaceService } from "../../../service/cloud/SpaceService";
 
 /**
  * What an application's backend reads of groups and spaces: enough to decide whether a write may be stored
@@ -105,13 +106,46 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         await shouldThrowErrorWithCode(() => this.plainApis.groupApi.listGroups({contextId: "no-such-context" as types.context.ContextId, ...page}), "CONTEXT_DOES_NOT_EXIST");
     }
     
+    @Test()
+    async shouldLetTheBackendSetRolesAndRulesWithoutAStatement() {
+        // Roles and rules grant no key: they are the bridge's, so the backend may set them whatever the group's own
+        // rules say, and no statement or counter moves.
+        const groupId = await this.createGroup({changeRoles: "nobody", changeRules: "nobody"});
+        assert(await this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: bob, role: "manager"}]}) === "OK", "group/changeRoles did not return OK");
+        const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
+        assert(await this.plainApis.groupApi.changeRules({groupId, rules}) === "OK", "group/changeRules did not return OK");
+        const {group} = await this.plainApis.groupApi.getGroup({groupId});
+        assert(group.members.some(m => m.userId === bob && m.role === "manager"), `bob should be a manager: ${JSON.stringify(group.members)}`);
+        assert(JSON.stringify(group.rules) === JSON.stringify(rules), `rules mismatch: ${JSON.stringify(group.rules)}`);
+        assert(group.lastCommitSeq === 1 && group.rosterVersion === 1 && group.keyVersion === 1, "nothing signed or versioned moved");
+        // A group that has managers keeps one.
+        await this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: me, role: "user"}]});
+        await shouldThrowErrorWithCode(() => this.plainApis.groupApi.changeRoles({groupId, changes: [{userId: bob, role: "user"}]}), "GROUP_LAST_MANAGER");
+    }
+    
+    @Test()
+    async shouldLetTheBackendSetASpacesRolesAndRules() {
+        // As for groups: roles and rules are the bridge's, the backend may set them whatever the space's rules say,
+        // nothing is signed and no key moves.
+        const groupId = await this.createGroup();
+        const spaceId = await this.createSpace(groupId);
+        // Only the rules named change.
+        assert(await this.plainApis.spaceApi.changeRules({spaceId, rules: {changeRoles: "nobody", changeRules: "nobody"}}) === "OK", "space/changeRules did not return OK");
+        assert(await this.plainApis.spaceApi.changeRoles({spaceId, changes: [{groupId, role: "manager"}]}) === "OK", "space/changeRoles did not return OK");
+        const {space} = await this.plainApis.spaceApi.getSpace({spaceId});
+        assert(space.groups[0].role === "manager" && space.keyVersion === 1, `space mismatch: ${JSON.stringify(space)}`);
+        assert(JSON.stringify(space.rules) === JSON.stringify({...SpaceService.DEFAULT_RULES, changeRoles: "nobody", changeRules: "nobody"}), `rules mismatch: ${JSON.stringify(space.rules)}`);
+        await this.plainApis.spaceApi.changeRoles({spaceId, changes: [{userId: me, role: "user"}]});
+        await shouldThrowErrorWithCode(() => this.plainApis.spaceApi.changeRoles({spaceId, changes: [{groupId, role: "user"}]}), "SPACE_LAST_MANAGER");
+    }
+    
     private async createSpace(groupId: types.group.GroupId) {
         const data = Buffer.from("wrap").toString("base64") as types.core.Base64;
         const resourceId = this.helpers.generateResourceId();
         const group = (await this.apis.contextApi.groupGet({groupId, scope: "full"})).group;
         const roster: Roster = {
-            groups: [{groupId, role: "user", groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
-            users: [{userId: me, pubKey: myPub, role: "manager"}],
+            groups: [{groupId, groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
+            users: [{userId: me, pubKey: myPub}],
         };
         const res = await this.apis.contextApi.spaceCreate({
             contextId: testData.contextId,
@@ -153,7 +187,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
             privateMeta: "PRIV" as types.group.GroupData,
             keyId: "group-key-1" as types.core.KeyId,
             tree: tree,
-            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers, policy}),
+            commit: creationStatement(tree, me, {groupId: resourceId, groupPubKey, users, managers}),
+            policy: policy,
         });
         return res.groupId;
     }

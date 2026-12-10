@@ -583,83 +583,14 @@ export class GroupRepository {
     }
     
     /**
-     * A policy commit: the new policy and its statement, under the same CAS on epoch, roster version and
-     * `treeCommitSeq` as every other commit, so it lands only on the state its statement extends.
-     *
-     * It moves neither metadata counter and appends no entry in either plane: moving a counter a client's envelope
-     * pins without writing the entry that commits it would leave the group unreadable. The policy's history is the
-     * statements themselves (create and policy ops carry it).
-     *
-     * @returns null on a CAS miss, in which case nothing has been written
+     * Roles (`users`, `managers`), rules (`policy`) or visibility: no counter moves and no statement is written. Inside the
+     * caller's transaction, so a commit that read the old ones and writes the group after this is a write conflict
+     * and runs again against these. `modifier` is undefined for the application's backend.
      */
-    async updatePolicyWithStatement(oldGroup: db.group.Group, modifier: types.cloud.UserId,
-        policy: types.cloud.GroupRules, statement: types.cloud.GroupTreeCommitStatement): Promise<db.group.Group|null> {
-        const changes: Partial<db.group.Group> = {
-            policy: policy,
-            treeCommitSeq: statement.seq,
-            lastModifier: modifier,
-            lastModificationDate: DateUtils.now(),
-        };
-        if (!await this.casRotate(oldGroup, oldGroup.keyVersion, changes, oldGroup.rosterVersion, oldGroup.treeCommitSeq)) {
-            return null;
-        }
-        await this.state.insertTreeCommit(oldGroup.id, statement);
-        return {...oldGroup, ...changes};
-    }
-    
-    /**
-     * Moves members between `users` and `managers`: a roster entry at the unchanged epoch and a statement, no node.
-     * CAS'd like an addition, so it loses to any commit that landed first.
-     */
-    async setRolesWithStatement(params: {
-        oldGroup: db.group.Group,
-        modifier: types.cloud.UserId,
-        users: types.cloud.UserId[],
-        managers: types.cloud.UserId[],
-        keyId: types.core.KeyId,
-        data: types.group.GroupData,
-        statement: types.cloud.GroupTreeCommitStatement,
-    }): Promise<db.group.Group|null> {
-        const {oldGroup, modifier} = params;
-        const now = DateUtils.now();
-        const version = this.nextVersionOf(oldGroup, "rosterVersion");
-        const changes: Partial<db.group.Group> = {
-            lastModifier: modifier,
-            lastModificationDate: now,
-            keyId: params.keyId,
-            users: params.users,
-            managers: params.managers,
-            rosterVersion: version,
-            treeCommitSeq: params.statement.seq,
-        };
-        if (!await this.casRotate(oldGroup, oldGroup.keyVersion, changes, oldGroup.rosterVersion, oldGroup.treeCommitSeq)) {
-            return null;
-        }
-        await this.state.insertHistoryEntry({
-            id: GroupStateRepository.historyEntryId(oldGroup.id, version),
-            groupId: oldGroup.id,
-            version: version,
-            keyId: params.keyId,
-            keyVersion: oldGroup.keyVersion,
-            data: params.data,
-            groupPubKey: oldGroup.groupPubKey,
-            created: now,
-            author: modifier,
-        });
-        await this.state.insertTreeCommit(oldGroup.id, params.statement);
-        return {...oldGroup, ...changes};
-    }
-    
-    /**
-     * Sets the visibility, only while the statement chain is where the caller's check read it: a rules or roles
-     * commit landing in between (which could take the right away) moves `treeCommitSeq`, and the write then misses.
-     *
-     * @returns false on a miss, nothing written
-     */
-    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility, expectedTreeCommitSeq: number) {
-        const filter = {_id: groupId, treeCommitSeq: expectedTreeCommitSeq};
-        const result = await this.repository.collection.updateOne(filter as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
-        return result.matchedCount > 0;
+    async setBridgeState(oldGroup: db.group.Group, changes: Pick<Partial<db.group.Group>, "users"|"managers"|"policy"|"visibleTo">, modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
+        const all: Partial<db.group.Group> = {...changes, lastModificationDate: DateUtils.now(), ...(modifier ? {lastModifier: modifier} : {})};
+        await this.repository.collection.updateOne({_id: oldGroup.id} as mongodb.Filter<any>, {$set: this.toDbChanges(all)}, this.repository.getOptions());
+        return {...oldGroup, ...all};
     }
     
     private async updateOneWrappingDuplicates(filter: mongodb.Filter<any>, changes: Partial<db.group.Group>) {

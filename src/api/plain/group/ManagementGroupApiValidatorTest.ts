@@ -89,19 +89,25 @@ export const test = testApi("client", "group/", ManagementGroupApi, new Manageme
             rosterVersion: 1,
             rosterHash: "5f2c8a1e9b3d7c4f6a0e2b8d1c5f9a3e7b4d6c0f2a8e1b9d3c7f5a4e6b0d2c8f",
             treeHash: "1e9b3d7c4f6a0e2b8d1c5f9a3e7b4d6c0f2a8e1b9d3c7f5a4e6b0d2c8f5f2c8a",
-            policyHash: "d7c4f6a0e2b8d1c5f9a3e7b4d6c0f2a8e1b9d3c7f5a4e6b0d2c8f5f2c8a1e9b3",
             committer: "john" as types.cloud.UserId,
             committerPubKey: pubKey,
             committerSeat: 0,
             path: [],
-            addedUsers: [],
-            addedManagers: [],
+            added: [],
             removed: [],
             signature: "H3A2pG0rLwq8b1lQzT7S1x0dYcVn5mKe4uJfWgRkPq2sXhZyBtNvCaMoIiEeUuDdFf0GgHhJjKkLlZzXxCcVvBbNnMm=" as types.core.EccSignature,
         }],
         genesisUsers: [],
         genesisManagers: ["john" as types.cloud.UserId],
     });
+    call("changeRoles", api => api.changeRoles({
+        groupId: groupId,
+        changes: [{userId: "alice" as types.cloud.UserId, role: "manager"}],
+    })).setResult("OK");
+    call("changeRules", api => api.changeRules({
+        groupId: groupId,
+        rules: {...group.rules!, changeVisibility: "nobody"},
+    })).setResult("OK");
     call("deleteGroup", api => api.deleteGroup({
         groupId: groupId,
     })).setResult("OK");

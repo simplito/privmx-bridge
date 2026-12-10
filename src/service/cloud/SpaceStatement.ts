@@ -14,7 +14,7 @@ import { Crypto } from "../../utils/crypto/Crypto";
 import { CommitStatement } from "./keytree/CommitStatement";
 import { ByteWriter } from "./keytree/ByteWriter";
 
-/** A space's recipients, whole: what its document holds and what `rosterHash` binds. */
+/** A space's recipients, whole, as `rosterHash` binds them: who and at which group epoch, not in which role. */
 export interface Roster {
     groups: types.cloud.SpaceStatementGroup[];
     users: types.cloud.SpaceStatementUser[];
@@ -23,10 +23,11 @@ export interface Roster {
 type Deltas = Pick<types.cloud.SpaceStatement, "addedGroups"|"addedUsers"|"removedGroups"|"removedUsers"|"refreshedGroups">;
 
 /**
- * One signed entry of a space's history: who its recipients are after a change, which version of its key
- * they hold, and who made the change in which standing. The bytes are the ones the Endpoint signs and replays;
- * the bridge checks that an entry continues the history and describes the state it stores, and leaves the
- * question of whether the signer was entitled to the readers.
+ * One signed entry of a space's history: who its recipients are after a change, which version of its key they hold,
+ * and who made the change through which standing (as a user, or through a group). Roles and rules are not in it: they
+ * grant no key, so they are the bridge's state. The bytes are the ones the Endpoint signs and replays; the bridge
+ * checks that an entry continues the history and describes the state it stores, and whether its signer was entitled
+ * by the space's rules.
  */
 export class SpaceStatement {
     
@@ -36,15 +37,10 @@ export class SpaceStatement {
         return [...list].sort((a, b) => Buffer.compare(Buffer.from(id(a), "utf8"), Buffer.from(id(b), "utf8")));
     }
     
-    /** A refreshed group carries no role, so its entry has none. */
-    private static groupList(writer: ByteWriter, groups: (Omit<types.cloud.SpaceStatementGroup, "role">&{role?: string})[], withRole: boolean) {
+    private static groupList(writer: ByteWriter, groups: types.cloud.SpaceStatementGroup[]) {
         writer.u32(groups.length);
         for (const g of SpaceStatement.sorted(groups, x => x.groupId)) {
-            writer.lp(g.groupId);
-            if (withRole) {
-                writer.lp(g.role!);
-            }
-            writer.u64(g.groupKeyVersion).lp(g.groupPubKey);
+            writer.lp(g.groupId).u64(g.groupKeyVersion).lp(g.groupPubKey);
         }
         return writer;
     }
@@ -52,7 +48,7 @@ export class SpaceStatement {
     private static userList(writer: ByteWriter, users: types.cloud.SpaceStatementUser[]) {
         writer.u32(users.length);
         for (const u of SpaceStatement.sorted(users, x => x.userId)) {
-            writer.lp(u.userId).lp(u.pubKey).lp(u.role);
+            writer.lp(u.userId).lp(u.pubKey);
         }
         return writer;
     }
@@ -67,16 +63,17 @@ export class SpaceStatement {
     
     /** The whole roster, sorted by id byte-wise, so the order on the wire does not matter. */
     static rosterHash(roster: Roster): Buffer {
-        const writer = SpaceStatement.groupList(new ByteWriter().tag("pmx-space-roster-v1"), roster.groups, true);
+        const writer = SpaceStatement.groupList(new ByteWriter().tag("pmx-space-roster-v2"), roster.groups);
         return Crypto.sha256(SpaceStatement.userList(writer, roster.users).bytes());
     }
     
-    /** The bytes the author signs (the signature is over their SHA-256): statement version 2, every list sorted by id. */
+    /** The bytes the author signs (the signature is over their SHA-256): statement version 3 (no roles), every list
+     *  sorted by id. */
     static signedBytes(st: Omit<types.cloud.SpaceStatement, "signature"|"viaSignature">): Buffer {
         const prevDigest = Buffer.from(st.prevDigest, "hex");
         const writer = new ByteWriter()
             .tag("pmx-space-statement")
-            .u8(2)
+            .u8(3)
             .lp(st.spaceId)
             .lp(st.contextId)
             .u64(st.seq)
@@ -87,11 +84,11 @@ export class SpaceStatement {
             .u64(st.keyVersion)
             .raw(Buffer.from(st.keyCommit, "hex"))
             .raw(Buffer.from(st.rosterHash, "hex"));
-        SpaceStatement.groupList(writer, st.addedGroups, true);
+        SpaceStatement.groupList(writer, st.addedGroups);
         SpaceStatement.userList(writer, st.addedUsers);
         SpaceStatement.idList(writer, st.removedGroups);
         SpaceStatement.idList(writer, st.removedUsers);
-        SpaceStatement.groupList(writer, st.refreshedGroups, false);
+        SpaceStatement.groupList(writer, st.refreshedGroups);
         return writer.lp(st.signer).lp(st.signerPubKey).lp(st.via).bytes();
     }
     
@@ -149,20 +146,19 @@ export class SpaceStatement {
             }
         }
         const refreshed = new Map(st.refreshedGroups.map(r => [r.groupId, r]));
-        const after: Roster = {
+        return {
             groups: [
                 ...prior.groups.filter(g => !st.removedGroups.includes(g.groupId)).map(g => {
                     const r = refreshed.get(g.groupId);
                     return r ? {...g, groupKeyVersion: r.groupKeyVersion, groupPubKey: r.groupPubKey} : g;
                 }),
-                ...st.addedGroups.map(g => ({groupId: g.groupId, role: g.role, groupKeyVersion: g.groupKeyVersion, groupPubKey: g.groupPubKey})),
+                ...st.addedGroups.map(g => ({groupId: g.groupId, groupKeyVersion: g.groupKeyVersion, groupPubKey: g.groupPubKey})),
             ],
             users: [
                 ...prior.users.filter(u => !st.removedUsers.includes(u.userId)),
-                ...st.addedUsers.map(u => ({userId: u.userId, pubKey: u.pubKey, role: u.role})),
+                ...st.addedUsers.map(u => ({userId: u.userId, pubKey: u.pubKey})),
             ],
         };
-        return [...after.groups, ...after.users].some(r => r.role === "manager") ? after : "the space would be left without a manager";
     }
     
     /**

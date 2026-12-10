@@ -27,6 +27,14 @@ export class ManagementSpaceApiClient implements spaceApi.ISpaceApi {
         return await this.requester.request("space/listSpaces", model);
     }
     
+    async changeRoles(model: spaceApi.ChangeSpaceRolesModel): Promise<types.core.OK> {
+        return await this.requester.request("space/changeRoles", model);
+    }
+    
+    async changeRules(model: spaceApi.ChangeSpaceRulesModel): Promise<types.core.OK> {
+        return await this.requester.request("space/changeRules", model);
+    }
+    
     async deleteSpace(model: spaceApi.DeleteSpaceModel): Promise<types.core.OK> {
         return await this.requester.request("space/deleteSpace", model);
     }

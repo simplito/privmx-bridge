@@ -23,7 +23,8 @@ const alice = key("11");
 const group = key("22");
 const pub = (k: elliptic.ec.KeyPair) => ECUtils.publicToBase58DER(k);
 
-// The roster before the statement below. Out of order on purpose: the hash sorts.
+// The roster before the statement below, roles and all, as the bridge stores it. Out of order on purpose: the hash
+// sorts. The roles are not signed: neither the hash nor the bytes have them.
 const sales = {groupId: "sales" as types.group.GroupId, role: "manager" as const, groupKeyVersion: 5, groupPubKey: pub(group) as unknown as types.cloud.GroupPubKey};
 const billing = {groupId: "billing" as types.group.GroupId, role: "user" as const, groupKeyVersion: 1, groupPubKey: pub(alice) as unknown as types.cloud.GroupPubKey};
 const zoe = {userId: "zoe" as types.cloud.UserId, pubKey: pub(group) as types.cloud.UserPubKey, role: "user" as const};
@@ -65,16 +66,16 @@ const u64 = (n: number) => {
 const lp = (s: string) => Buffer.concat([u32(Buffer.byteLength(s)), Buffer.from(s)]);
 const tag = (s: string) => Buffer.from(s + "\0");
 
-it("hashes the whole roster sorted by id, with the counts, each recipient with its role, key and epoch", () => {
+it("hashes the whole roster sorted by id, with the counts, each recipient with its key and epoch but not its role", () => {
     // Written out by hand from the format, not through ByteWriter.
     const expected = Crypto.sha256(Buffer.concat([
-        tag("pmx-space-roster-v1"),
+        tag("pmx-space-roster-v2"),
         u32(2),
-        lp("billing"), lp("user"), u64(1), lp(billing.groupPubKey),
-        lp("sales"), lp("manager"), u64(5), lp(sales.groupPubKey),
+        lp("billing"), u64(1), lp(billing.groupPubKey),
+        lp("sales"), u64(5), lp(sales.groupPubKey),
         u32(2),
-        lp("alice"), lp(al.pubKey), lp("manager"),
-        lp("zoe"), lp(zoe.pubKey), lp("user"),
+        lp("alice"), lp(al.pubKey),
+        lp("zoe"), lp(zoe.pubKey),
     ]));
     assert.strictEqual(SpaceStatement.rosterHash(prior).toString("hex"), expected.toString("hex"));
     const reordered = {groups: [...prior.groups].reverse(), users: [...prior.users].reverse()};
@@ -89,7 +90,7 @@ it("lays the signed bytes out as the format says, every delta list sorted", () =
     };
     const expected = Buffer.concat([
         tag("pmx-space-statement"),
-        Buffer.from([2]),
+        Buffer.from([3]),
         lp(unsigned.spaceId), lp("ctx-1"),
         u64(2),
         u32(32), Buffer.from("cd".repeat(32), "hex"),
@@ -98,8 +99,8 @@ it("lays the signed bytes out as the format says, every delta list sorted", () =
         u64(3),
         Buffer.from("ef".repeat(32), "hex"),
         Buffer.from(unsigned.rosterHash, "hex"),
-        u32(2), lp("billing"), lp("user"), u64(1), lp(billing.groupPubKey), lp("sales"), lp("manager"), u64(5), lp(sales.groupPubKey),
-        u32(2), lp("alice"), lp(al.pubKey), lp("manager"), lp("zoe"), lp(zoe.pubKey), lp("user"),
+        u32(2), lp("billing"), u64(1), lp(billing.groupPubKey), lp("sales"), u64(5), lp(sales.groupPubKey),
+        u32(2), lp("alice"), lp(al.pubKey), lp("zoe"), lp(zoe.pubKey),
         u32(2), lp("Aa"), lp("zz"),
         u32(1), lp("bob"),
         u32(1), lp("billing"), u64(2), lp(refreshed.groupPubKey),
@@ -150,18 +151,22 @@ it("verifies each signature against its own key and its own bytes", () => {
     assert.ok(!SpaceStatement.verifyViaSignature({...statement, viaSignature: ""}, groupPub));
 });
 
-it("hashes a changed roster differently", () => {
+it("hashes a changed roster differently, and a change of role not at all", () => {
     const hash = (r: Roster) => SpaceStatement.rosterHash(r).toString("hex");
-    for (const groups of [[sales], [{...sales, role: "user" as const}, billing], [{...sales, groupKeyVersion: 6}, billing], [{...sales, groupPubKey: billing.groupPubKey}, billing]]) {
+    for (const groups of [[sales], [{...sales, groupKeyVersion: 6}, billing], [{...sales, groupPubKey: billing.groupPubKey}, billing]]) {
         assert.notStrictEqual(hash({...prior, groups}), hash(prior));
     }
-    assert.notStrictEqual(hash({...prior, users: [zoe, {...al, role: "user"}]}), hash(prior));
+    assert.notStrictEqual(hash({...prior, users: [zoe, {...al, pubKey: zoe.pubKey}]}), hash(prior));
+    // Roles are the bridge's: a statement neither binds nor carries them.
+    const roles = {groups: [{...sales, role: "user"}, billing], users: [zoe, {...al, role: "user"}]};
+    assert.strictEqual(hash(roles), hash(prior));
+    assert.ok(SpaceStatement.signedBytes({...unsigned, addedUsers: [al]}).equals(SpaceStatement.signedBytes({...unsigned, addedUsers: [{...al, role: "user"} as unknown as typeof al]})));
 });
 
 it("applies deltas: removes, refreshes in place, appends the added", () => {
     const applied = SpaceStatement.applyDeltas(prior, unsigned);
     assert.ok(typeof(applied) !== "string" && SpaceStatement.rosterHash(applied).equals(SpaceStatement.rosterHash(after)));
-    const dave = {userId: "dave" as types.cloud.UserId, pubKey: zoe.pubKey, role: "user" as const};
+    const dave = {userId: "dave" as types.cloud.UserId, pubKey: zoe.pubKey};
     const changed = SpaceStatement.applyDeltas(prior, {...none, removedGroups: [sales.groupId], removedUsers: [zoe.userId], addedUsers: [dave]});
     assert.deepStrictEqual(changed, {groups: [billing], users: [al, dave]});
 });
@@ -182,7 +187,6 @@ it("refuses deltas that do not apply cleanly", () => {
         ["refreshes a group twice", {refreshedGroups: [refreshed, refreshed]}],
         ["removes and refreshes one group", {removedGroups: [billing.groupId], refreshedGroups: [refreshed]}],
         ["removes and re-adds one user", {removedUsers: [zoe.userId], addedUsers: [zoe]}],
-        ["leaves no manager", {removedGroups: [sales.groupId], removedUsers: [al.userId]}],
     ];
     for (const [what, deltas] of cases) {
         assert.strictEqual(typeof(SpaceStatement.applyDeltas(prior, {...none, ...deltas})), "string", what);

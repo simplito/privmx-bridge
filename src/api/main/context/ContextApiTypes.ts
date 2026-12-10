@@ -150,14 +150,14 @@ export interface GroupCreateModel {
     tree: types.cloud.GroupTreeState;
     /**
      * The group's first commit statement (seq 1), signed by the creator. Its `groupId` is this `resourceId` —
-     * the bridge assigns the group's id only once the statement is already signed.
-     *
-     * `commit.policy` carries the group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members`
-     * or `nobody` (clients default every rule to `managers`), signed by `policyHash` =
-     * `SHA-256("pmx-group-rules-v1\0" || lp(creator) || lp(addMembers) || lp(removeMembers) ||
-     * lp(replaceMemberKeys) || lp(changeRoles) || lp(changeRules) || lp(changeVisibility) || lp(editPublicMeta) ||
-     * lp(editPrivateMeta))`, `lp` a u32 big-endian length prefix. An
-     * operation needs every rule whose responsibility it touches, as the rules stand before it:
+     * the bridge assigns the group's id only once the statement is already signed. It binds the members, not their
+     * roles nor the rules: those are the bridge's.
+     */
+    commit: types.cloud.GroupTreeCommitStatement;
+    /**
+     * The group's rules (`types.cloud.GroupRules`), all eight, each `managers`, `members` or `nobody`; every rule
+     * `managers` when absent. An operation needs every rule whose responsibility it touches, as the rules stand
+     * before it:
      *
      * - add a plain member: `addMembers`; add a manager: `addMembers` + `changeRoles`
      * - remove a plain member: `removeMembers`; a manager: `removeMembers` + `changeRoles`; yourself: refused,
@@ -178,7 +178,7 @@ export interface GroupCreateModel {
      * `replaceMemberKeys` and both metadata rules, `updatePolicy` narrows `changeRoles`,
      * `changeRules` and `changeVisibility`, `rotateKeys` rotation and `delete` deletion.
      */
-    commit: types.cloud.GroupTreeCommitStatement;
+    policy?: types.cloud.GroupRules;
 }
 
 export interface GroupAddMemberEntry {
@@ -193,7 +193,8 @@ export interface GroupAddMemberEntry {
 export interface GroupAddMembersModel {
     id: types.group.GroupId;
     /** The newcomers, index-aligned with `transition.positions` — that list is the only place a seat is named.
-     *  One or many: seating several at once is not n additions batched, it is one delta over their union. */
+     *  One or many: seating several at once is not n additions batched, it is one delta over their union. The
+     *  statement's `added` signs who they are; their roles are the bridge's, taken from here. */
     members: GroupAddMemberEntry[];
     keyId: types.core.KeyId;
     data: types.group.GroupData;
@@ -270,25 +271,17 @@ export interface GroupRemoveMembersModel {
 }
 
 /**
- * Changes the role of members already in the group, as a signed `roles` commit. No key moves: a role decides what
- * the bridge and the other members accept from somebody, not what they can read.
+ * Changes the role of members already in the group. No key moves and nothing is signed: a role decides what the
+ * bridge accepts from somebody, not what they can read. No counter moves either.
  *
  * Needs the `changeRoles` rule. Refused with `GROUP_LAST_MANAGER` when it would leave a group that has
  * managers with none.
  */
 export interface GroupSetRolesModel {
     id: types.group.GroupId;
-    /** Each member at most once, and at least one of them changing lists. */
+    /** Each member at most once. When every one named has that role already, "OK" with nothing written and no event,
+     *  so a retry after a lost reply succeeds. */
     changes: GroupAddMemberEntry[];
-    /** The current content key: a role change opens no epoch. */
-    keyId: types.core.KeyId;
-    /** The roster entry after the change. */
-    data: types.group.GroupData;
-    /** The statement: op `roles`, the tree as it stands, `addedManagers` and `addedUsers` naming who moved where. */
-    commit: types.cloud.GroupTreeCommitStatement;
-    expectedKeyVersion: number;
-    /** @see GroupAddMembersModel.expectedRosterVersion */
-    expectedRosterVersion: number;
 }
 
 /**
@@ -431,20 +424,13 @@ export interface GroupUpdatePrivateMetaModel {
 }
 
 /**
- * Sets the group's rules (`types.cloud.GroupRules`), as a signed commit (op `policy`) under the `changeRules` rule: the
- * rules are part of the signed group state, so a change is chained, CAS-ed and checked like any other commit.
- *
- * Neither metadata plane moves and no epoch advances; the tree and roster stay as they are.
+ * Changes the group's rules (`types.cloud.GroupRules`) it names, under the `changeRules` rule; the others stay. Not
+ * a commit: nothing is signed and no counter moves.
  */
 export interface GroupUpdatePolicyModel {
     id: types.group.GroupId;
-    /** The policy commit statement: `op: "policy"`, everything but `policyHash` unchanged, and the new rules in
-     *  `commit.policy`, all eight. */
-    commit: types.cloud.GroupTreeCommitStatement;
-    /** Current epoch (CAS). */
-    expectedKeyVersion: number;
-    /** Current roster version (CAS). */
-    expectedRosterVersion: number;
+    /** The rules to change, at least one; those not named stay as they are. */
+    policy: Partial<types.cloud.GroupRules>;
 }
 
 /**
@@ -573,7 +559,7 @@ export interface GroupPublicInfo {
     rosterVersion: number;
     keyVersion: number;
     groupPubKey: types.cloud.GroupPubKey;
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
     visibleTo: types.cloud.GroupVisibility;
     /** The latest commit statement. Signed; the client checks it. */
@@ -628,7 +614,7 @@ export interface GroupSummary {
     rosterVersion: number;
     keyVersion: number;
     visibleTo: types.cloud.GroupVisibility;
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
 }
 
@@ -696,7 +682,7 @@ export interface GroupInfo {
     keyVersion: number;
     visibleTo: types.cloud.GroupVisibility;
     keyHistory: types.cloud.GroupPubKeyAtEpoch[];
-    /** The group's signed rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
+    /** The group's rules (`types.cloud.GroupRules`); absent for a group stored before the rules format. */
     policy?: types.cloud.GroupRules;
     history: GroupHistoryEntryInfo[];
     // ── Tree state ───────────────────────────────────────────────────────────────────────────────────────────
@@ -752,8 +738,7 @@ export type GroupChangeKind = "created"|"publicMetaUpdated"|"privateMetaUpdated"
  * about the change calls `groupGet`; one that does not pays nothing. The four counters are what let it decide
  * without asking — and which plane moved.
  *
- * A `policyUpdated` moves no counter at all: the policy is not inside any signed envelope, so there is nothing
- * for a client to re-verify and no version for it to advance.
+ * Bridge-state changes (`policyUpdated`, `rolesChanged`, `visibilityChanged`) move no counter: read `changeKind`.
  */
 export interface GroupChangedEventData {
     groupId: types.group.GroupId;
@@ -810,9 +795,11 @@ export interface SpaceInfo {
     createDate: types.core.Timestamp;
     lastModifier: types.cloud.UserId;
     lastModificationDate: types.core.Timestamp;
-    /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of that epoch. */
-    groups: types.cloud.SpaceStatementGroup[];
-    users: types.cloud.SpaceStatementUser[];
+    /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of
+     *  that epoch. */
+    groups: types.cloud.SpaceRosterGroup[];
+    users: types.cloud.SpaceRosterUser[];
+    rules: types.cloud.SpaceRules;
     /** The client's id of the current key version's key. */
     keyId: types.core.KeyId;
     keyVersion: number;
@@ -847,8 +834,12 @@ export interface SpaceCreateModel {
     publicMeta: types.space.SpaceData;
     /** At most 64 KiB plus 4 KiB for the envelope it is sealed in, once base64-decoded. */
     privateMeta: types.space.SpaceData;
-    /** Statement 1, op `create`: signed by the caller, naming the recipients, each group at its current epoch and key. */
+    /** Statement 1, op `create`: signed by the caller, naming the recipients (not their roles), each group at its
+     *  current epoch and key. */
     statement: types.cloud.SpaceStatement;
+    /** The space's rules (`types.cloud.SpaceRules`), any of them; a rule not named takes its default (rotateKey
+     *  `members`, the rest `managers`). */
+    rules?: Partial<types.cloud.SpaceRules>;
 }
 
 export interface SpaceGetStatementsModel {
@@ -945,15 +936,15 @@ export interface SpaceRotateKeyModel {
     rungs: types.cloud.SpaceRung[];
     expectedKeyVersion: number;
     /** Delete every recipient's wraps of the versions below the new one, and set the space's `keysPrunedBelow` to the
-     *  new version. Only with a statement in a manager's standing (a user the space names as manager, or a manager
-     *  group it acts through), else `SPACE_STATEMENT_INVALID`: the bridge cannot open a rung, so it is the manager's
-     *  Endpoint that checks (and repairs) every rung since the last prune before asking. Default false. */
+     *  new version. Only for a manager of the space (its own role or a group's), else `ACCESS_DENIED`: the bridge
+     *  cannot open a rung, so it is the manager's Endpoint that checks (and repairs) every rung since the last prune
+     *  before asking. Default false. */
     prune?: boolean;
     /** Repair rungs, one more rung each for a span of a version below the new one: `atKeyVersion` < the new version,
      *  `targetKeyVersion` one of `LadderMath.rungSpansFor(atKeyVersion, 1)`'s targets, at most one per span, sealed as
      *  a normal rung. Stored beside the span's other rungs (never over them), at most 4 per span; together with
-     *  `rungs` at most 64. Only with a statement in a manager's standing (else `SPACE_STATEMENT_INVALID`); a span
-     *  already full, a span that is no canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
+     *  `rungs` at most 64. Only for a manager (else `ACCESS_DENIED`); a span already full, a span that is no
+     *  canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
     repairRungs?: types.cloud.SpaceRung[];
     /** The next statement at the new key version, op `rotate` (or `remove`): `removedGroups`/`removedUsers` name who
      *  leaves (only on `remove`), `refreshedGroups` every staying group the new key is wrapped to at a newer epoch
@@ -981,7 +972,26 @@ export interface SpaceUpdateMetaModel {
     version: number;
 }
 
-export type SpaceChangeKind = "created"|"recipientsAdded"|"recipientsRemoved"|"keyRotated"|"keyStale"|"metaUpdated";
+/**
+ * Changes a space's recipients' roles: no statement and no new key version. Needs the space's
+ * `changeRoles` rule; refused with `SPACE_LAST_MANAGER` when no manager would be left.
+ */
+export interface SpaceSetRolesModel {
+    id: types.space.SpaceId;
+    /** Recipients addressed as in `spaceAddRecipients` (a user without its key), each with its new role: each at most
+     *  once. When every one named has that role already, "OK" with nothing written and no event. */
+    changes: types.cloud.SpaceRoleChange[];
+}
+
+/** Changes some of a space's rules: no statement and no new key version. Needs the `changeRules` rule. */
+export interface SpaceUpdateRulesModel {
+    id: types.space.SpaceId;
+    /** The rules to change, at least one; those not named stay as they are. */
+    rules: Partial<types.cloud.SpaceRules>;
+}
+
+/** What a `spaceUpdated` event (channel `context/spaces/update`, and `space` for the backend) says changed. */
+export type SpaceChangeKind = "created"|"recipientsAdded"|"recipientsRemoved"|"keyRotated"|"keyStale"|"metaUpdated"|"rolesChanged"|"rulesUpdated";
 
 export interface SpaceChangedEventData {
     spaceId: types.space.SpaceId;
@@ -1028,7 +1038,7 @@ export interface IContextApi {
     groupReseat(model: GroupRemoveMembersModel): Promise<types.core.OK>;
     /**
      * Changes the role of members of a group
-     * @param model group's id, the members with their new roles, the roster entry and the statement
+     * @param model group's id, the members with their new roles
      * @returns "OK"
      */
     groupSetRoles(model: GroupSetRolesModel): Promise<types.core.OK>;
@@ -1101,13 +1111,27 @@ export interface IContextApi {
      */
     spaceDelete(model: SpaceIdModel): Promise<types.core.OK>;
     /**
-     * Adds recipients, with the current version of the key wrapped for each. Managers only.
+     * Adds recipients, with the current version of the key wrapped for each. Needs the `addGroupRecipients` rule to
+     * add a group, `addUserRecipients` to add a user (both when adding both), and `changeRoles` to add a manager.
      * @param model id of the space, the new recipients and their wraps
      * @returns "OK"
      */
     spaceAddRecipients(model: SpaceAddRecipientsModel): Promise<types.core.OK>;
     /**
-     * Removes recipients and moves the space to a new key they do not get. Managers only. Rate-limited with the
+     * Changes the roles of recipients of a space. Needs the `changeRoles` rule.
+     * @param model id of the space, recipients with their new roles
+     * @returns "OK"
+     */
+    spaceSetRoles(model: SpaceSetRolesModel): Promise<types.core.OK>;
+    /**
+     * Changes the rules of a space it names, the others stay. Needs the `changeRules` rule.
+     * @param model id of the space, the rules to change (at least one)
+     * @returns "OK"
+     */
+    spaceUpdateRules(model: SpaceUpdateRulesModel): Promise<types.core.OK>;
+    /**
+     * Removes recipients and moves the space to a new key they do not get. Needs the `removeRecipients` rule
+     * (and `changeRoles` to remove a manager). Rate-limited with the
      * limits of `spaceRotateKey` but in a budget of its own, so rotations (a writer re-keying a stale space) never use
      * up a manager's allowance to remove.
      * @param model id of the space, who leaves, the new key's id and its wraps for those who stay
@@ -1115,23 +1139,24 @@ export interface IContextApi {
      */
     spaceRemoveRecipients(model: SpaceRemoveRecipientsModel): Promise<SpaceRotateKeyResult>;
     /**
-     * Moves the space to a new key. Any recipient may; it is what clears `keyIsStale`. Each user may rotate one space
-     * `PMX_MAX_SPACE_ROTATIONS_PER_MINUTE` times a minute (default 3) and `PMX_MAX_SPACE_ROTATIONS_PER_HOUR` times an
-     * hour (default 60); past either it is refused with `SPACE_ROTATION_RATE_LIMIT`, data `{retryAt}`. A rotation that
-     * only replaces a stale key (`keyIsStale`: a recipient group past the epoch the key was wrapped to) is not counted
-     * against the hourly limit, only against a per-minute limit of its own (same value).
+     * Moves the space to a new key; needs the `rotateKey` rule (by default any recipient). It is what clears
+     * `keyIsStale`. Each user may rotate one space `PMX_MAX_SPACE_ROTATIONS_PER_MINUTE` times a minute (default 3)
+     * and `PMX_MAX_SPACE_ROTATIONS_PER_HOUR` times an hour (default 60); past either it is refused with
+     * `SPACE_ROTATION_RATE_LIMIT`, data `{retryAt}`. A rotation that only replaces a stale key (`keyIsStale`: a
+     * recipient group past the epoch the key was wrapped to) is not counted against the hourly limit, only against a
+     * per-minute limit of its own (same value).
      * @param model id of the space, the new key's id and its wraps
      * @returns the new key version
      */
     spaceRotateKey(model: SpaceRotateKeyModel): Promise<SpaceRotateKeyResult>;
     /**
-     * Replaces the public metadata. Managers only.
+     * Replaces the public metadata. Needs the `editPublicMeta` rule.
      * @param model id of the space, the metadata and the version it replaces
      * @returns "OK"
      */
     spaceUpdatePublicMeta(model: SpaceUpdateMetaModel): Promise<types.core.OK>;
     /**
-     * Replaces the private metadata. Managers only.
+     * Replaces the private metadata. Needs the `editPrivateMeta` rule.
      * @param model id of the space, the metadata and the version it replaces
      * @returns "OK"
      */

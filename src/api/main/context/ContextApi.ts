@@ -83,7 +83,7 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     @ApiMethod({})
     async groupCreate(model: contextApi.GroupCreateModel): Promise<contextApi.GroupCreateResult> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.createGroup(cloudUser, model.resourceId, model.contextId, model.type, model.groupPubKey, model.users, model.managers, model.data, model.publicMeta, model.privateMeta, model.keyId, model.commit.policy!, model.tree, model.commit, model.groupKeys, model.visibleTo);
+        const group = await this.groupService.createGroup(cloudUser, model.resourceId, model.contextId, model.type, model.groupPubKey, model.users, model.managers, model.data, model.publicMeta, model.privateMeta, model.keyId, model.policy, model.tree, model.commit, model.groupKeys, model.visibleTo);
         this.requestLogger.setContextId(group.contextId);
         return {groupId: group.id};
     }
@@ -104,10 +104,10 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID"]})
     async groupUpdatePolicy(model: contextApi.GroupUpdatePolicyModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.updatePolicy(cloudUser, model);
+        const group = await this.groupService.updatePolicy(cloudUser, model.id, model.policy);
         this.requestLogger.setContextId(group.contextId);
         return "OK";
     }
@@ -228,10 +228,10 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
         return "OK";
     }
     
-    @ApiMethod({})
+    @ApiMethod({errorCodes: ["GROUP_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "GROUP_RULES_UNSUPPORTED", "GROUP_TREE_INVALID", "GROUP_LAST_MANAGER"]})
     async groupSetRoles(model: contextApi.GroupSetRolesModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
-        const group = await this.groupService.setRoles(cloudUser, model);
+        const group = await this.groupService.setRoles(cloudUser, model.id, model.changes);
         this.requestLogger.setContextId(group.contextId);
         return "OK";
     }
@@ -386,6 +386,22 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     async spaceAddRecipients(model: contextApi.SpaceAddRecipientsModel): Promise<types.core.OK> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const space = await this.spaceService.addRecipients(cloudUser, model);
+        this.requestLogger.setContextId(space.contextId);
+        return "OK";
+    }
+    
+    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH", "SPACE_LAST_MANAGER"]})
+    async spaceSetRoles(model: contextApi.SpaceSetRolesModel): Promise<types.core.OK> {
+        const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
+        const space = await this.spaceService.setRoles(cloudUser, model.id, model.changes);
+        this.requestLogger.setContextId(space.contextId);
+        return "OK";
+    }
+    
+    @ApiMethod({errorCodes: ["SPACE_DOES_NOT_EXIST", "CONTEXT_DOES_NOT_EXIST", "ACCESS_DENIED", "INVALID_PARAMS", "SPACE_VERSION_MISMATCH"]})
+    async spaceUpdateRules(model: contextApi.SpaceUpdateRulesModel): Promise<types.core.OK> {
+        const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
+        const space = await this.spaceService.updateRules(cloudUser, model.id, model.rules);
         this.requestLogger.setContextId(space.contextId);
         return "OK";
     }
