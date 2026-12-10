@@ -81,9 +81,9 @@ describe("TreeHash vectors", () => {
     
     it("roster hash: the members whatever their role, deduplicated, sorted by UTF-8 bytes", () => {
         // Computed by the endpoint's `reference.py` (v2), not by this code.
-        assert.strictEqual(TreeHash.rosterHash([...ROSTER_USERS, ...ROSTER_MANAGERS]).toString("hex"), "a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df83");
-        assert.strictEqual(TreeHash.rosterHash([...ROSTER_MANAGERS, ...ROSTER_USERS].reverse()).toString("hex"), "a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df83");
-        assert.strictEqual(TreeHash.rosterHash([]).toString("hex"), "00baa0a24974db216a1cc03945fd90d93d0806b8327d8f36900a81313f45fc68");
+        assert.strictEqual(TreeHash.rosterHash([...ROSTER_USERS, ...ROSTER_MANAGERS]).toString("hex"), "01a2769dc3b37cefa95a08a18d911e7d31a84ddcd196ac5ff56215cbbd19e184");
+        assert.strictEqual(TreeHash.rosterHash([...ROSTER_MANAGERS, ...ROSTER_USERS].reverse()).toString("hex"), "01a2769dc3b37cefa95a08a18d911e7d31a84ddcd196ac5ff56215cbbd19e184");
+        assert.strictEqual(TreeHash.rosterHash([]).toString("hex"), "ec8174e2ad998a205fafe87cd22b976ed429aeb4a94c5995ffc19ad4248bba18");
         // The order matters in exactly the case the bytewise rule exists for.
         assert.deepStrictEqual(TreeHash.sortedUnique(["\u{1F600}", "～"]), ["～", "\u{1F600}"]);
         assert.deepStrictEqual(["\u{1F600}", "～"].sort(), ["\u{1F600}", "～"], "what Array.sort would have done");
@@ -132,7 +132,7 @@ describe("CommitStatement signed bytes", () => {
         assert.strictEqual(bytes.toString("hex"), [
             "706d782d747265652d636f6d6d69742d763200000000056772702d31000000020000000000000007000000203333333333333333",
             "3333333333333333333333333333333333333333333333330300000199c82cc00000000000000000040000000438506e78000000",
-            "0000000009a0a71899e807e83afb63cfbb3ed619badb73c6ece9d153c02587d74bdb75df839ccf0a6b8e97cb66f4d6d5e9553f93",
+            "000000000901a2769dc3b37cefa95a08a18d911e7d31a84ddcd196ac5ff56215cbbd19e1849ccf0a6b8e97cb66f4d6d5e9553f93",
             "f4c8361acff447b97e4701b98f1e141b3d00000005616c69636500000032356a4556766a4554793652316e706e72316d354c386f",
             "663868675a666866546a784d793271516667426d7336647a7976575400000000000000020000001f0000000200000032356a4556",
             "766a4554793652316e706e72316d354c386f663868675a666866546a784d793271516667426d7336647a79765754111111111111",
@@ -140,7 +140,7 @@ describe("CommitStatement signed bytes", () => {
             "557234724d5134524c71666a6a39416862716d706147453358456a65735632584857637522222222222222222222222222222222",
             "22222222222222222222222222222222000000000000000200000003626f62000000046361726c",
         ].join(""));
-        assert.strictEqual(Crypto.sha256(bytes).toString("hex"), "6fae4b80594a9f70d7fceb903fe0f68a50e7164b4061906bc67eb5f2b36cf7f4");
+        assert.strictEqual(Crypto.sha256(bytes).toString("hex"), "b2a4eb2d116effe4f6becebd0806640d2a2ac27e2a0d901ea6adde4a629bf95b");
     });
     
     it("op codes", () => {

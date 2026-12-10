@@ -100,11 +100,11 @@ export class TreeHash {
         return TreeMath.copath(position, tree.numLeaves).map(nodeIndex => hashes?.get(nodeIndex) ?? TreeHash.childHash(tree, nodeIndex));
     }
     
-    /** The members, whatever their role: `H("pmx-tree-roster\0" || u32(n) || lp(userId)*)`, deduplicated and sorted
+    /** The members, whatever their role: `H("pmx-tree-roster-v2\0" || u32(n) || lp(userId)*)`, deduplicated and sorted
      *  bytewise (as UTF-8), so both sides agree whatever order they hold them in. */
     static rosterHash(members: string[]): Buffer {
         const sorted = TreeHash.sortedUnique(members);
-        const writer = new ByteWriter().tag("pmx-tree-roster").u32(sorted.length);
+        const writer = new ByteWriter().tag("pmx-tree-roster-v2").u32(sorted.length);
         sorted.forEach(userId => writer.lp(userId));
         return Crypto.sha256(writer.bytes());
     }
