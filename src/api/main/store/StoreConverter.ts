@@ -13,6 +13,7 @@ import * as types from "../../../types";
 import * as storeApi from "./StoreApiTypes";
 import * as db from "../../../db/Model";
 import { GroupEpochs, ownGroupKeysOf, staleGroupsOf } from "../GroupKeys";
+import { StoreFileHistory } from "../../../service/cloud/StoreFileHistory";
 
 export class StoreConverter {
     
@@ -49,7 +50,7 @@ export class StoreConverter {
         const lastUpdate = file.updates ? file.updates[file.updates.length - 1] : {author: file.author, createDate: file.createDate};
         const res: storeApi.StoreFile = {
             id: file.id,
-            version: ((file.updates || []).length + 1) as types.store.StoreFileVersion,
+            version: StoreFileHistory.getVersion(file),
             storeId: file.storeId,
             contextId: store.contextId,
             createDate: file.createDate,
