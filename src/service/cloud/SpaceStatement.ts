@@ -23,11 +23,11 @@ export interface Roster {
 type Deltas = Pick<types.cloud.SpaceStatement, "addedGroups"|"addedUsers"|"removedGroups"|"removedUsers"|"refreshedGroups">;
 
 /**
- * One signed entry of a space's history: who its recipients are after a change, which version of its key
- * they hold, and who made the change through which standing (as a user, or through a group). Roles and rules are
- * not in it: they grant no key, so they are the bridge's state, enforced by the bridge alone. The bytes are the ones the Endpoint signs and replays;
- * the bridge checks that an entry continues the history and describes the state it stores, and leaves the
- * question of whether the signer was entitled to the readers.
+ * One signed entry of a space's history: who its recipients are after a change, which version of its key they hold,
+ * and who made the change through which standing (as a user, or through a group). Roles and rules are not in it: they
+ * grant no key, so they are the bridge's state, enforced by the bridge alone. The bytes are the ones the Endpoint
+ * signs and replays; the bridge checks that an entry continues the history and describes the state it stores, and
+ * leaves the question of whether the signer was entitled to the readers.
  */
 export class SpaceStatement {
     

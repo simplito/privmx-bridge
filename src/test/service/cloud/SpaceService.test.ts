@@ -604,8 +604,16 @@ describe("a space's rules and roles are the bridge's", () => {
             }
             return {...space, ...changes};
         }});
+        const load = (created as unknown as {load: (...args: unknown[]) => Promise<unknown>}).load;
+        const fresh: unknown[] = [];
+        Object.assign(created, {load: (...args: unknown[]) => {
+            fresh.push(args[3]);
+            return load(...args);
+        }});
         await created.updateRules({} as never, base.id, {editPublicMeta: "members"});
         assert.deepStrictEqual([attempts, events], [3, ["rulesUpdated"]]);
+        // Each attempt reads the space anew, never a read shared with a concurrent one.
+        assert.deepStrictEqual(fresh, [true, true, true]);
         // Past the last attempt the mismatch is passed on.
         attempts = -10;
         await assert.rejects(created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]), (e: unknown) => AppException.is(e, "SPACE_VERSION_MISMATCH"));

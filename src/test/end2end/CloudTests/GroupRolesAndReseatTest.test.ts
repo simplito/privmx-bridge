@@ -64,6 +64,19 @@ export class GroupRolesAndReseatTests extends BaseTestSet {
     }
     
     @Test()
+    async shouldLandARoleChangeAndAnAdditionRacingEachOther() {
+        // Both write the group's users and managers, in transactions: whichever lands second re-reads the first's
+        // (a write conflict, run again), so neither loses the other's change.
+        const groupId = await this.createGroup();
+        const before = await this.read(groupId);
+        await Promise.all([this.setRoles(groupId, me, [bob], []), this.add(groupId, me, dave)]);
+        const after = await this.read(groupId);
+        assert(after.users.includes(dave) && !after.managers.includes(dave), `dave should have joined as a user: ${JSON.stringify([after.users, after.managers])}`);
+        assert(after.managers.includes(bob) && !after.users.includes(bob), `bob should be a manager: ${JSON.stringify([after.users, after.managers])}`);
+        assert(after.rosterVersion === before.rosterVersion + 1, "only the addition moves the roster version");
+    }
+    
+    @Test()
     async shouldKeepAtLeastOneManager() {
         const groupId = await this.createGroup();
         await shouldThrowErrorWithCode2(() => this.setRoles(groupId, me, [], [me]), "GROUP_LAST_MANAGER");

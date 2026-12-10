@@ -225,7 +225,8 @@ export namespace space {
         keysPrunedBelow: number;
         /** The seq of `statement`. */
         seq: number;
-        /** The last signed statement: its `rosterHash` binds `groups` and `users` (but their roles), its `keyVersion` is this one. Earlier ones live in `spaceStatement`. */
+        /** The last signed statement: its `rosterHash` binds `groups` and `users` (not their roles), its `keyVersion`
+         *  is this one. Earlier ones live in `spaceStatement`. */
         statement: types.cloud.SpaceStatement;
         publicMeta: types.space.SpaceData;
         privateMeta: types.space.SpaceData;

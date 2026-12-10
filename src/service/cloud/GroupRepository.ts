@@ -541,19 +541,14 @@ export class GroupRepository {
     }
     
     /**
-     * Roles (`users`, `managers`) or rules (`policy`): no counter moves and no statement is written. Inside the
+     * Roles (`users`, `managers`), rules (`policy`) or visibility: no counter moves and no statement is written. Inside the
      * caller's transaction, so a commit that read the old ones and writes the group after this is a write conflict
      * and runs again against these. `modifier` is undefined for the application's backend.
      */
-    async setBridgeState(oldGroup: db.group.Group, changes: Pick<Partial<db.group.Group>, "users"|"managers"|"policy">, modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
+    async setBridgeState(oldGroup: db.group.Group, changes: Pick<Partial<db.group.Group>, "users"|"managers"|"policy"|"visibleTo">, modifier: types.cloud.UserId|undefined): Promise<db.group.Group> {
         const all: Partial<db.group.Group> = {...changes, lastModificationDate: DateUtils.now(), ...(modifier ? {lastModifier: modifier} : {})};
         await this.repository.collection.updateOne({_id: oldGroup.id} as mongodb.Filter<any>, {$set: this.toDbChanges(all)}, this.repository.getOptions());
         return {...oldGroup, ...all};
-    }
-    
-    /** Inside the caller's transaction, which also read the rules allowing it. */
-    async setVisibility(groupId: types.group.GroupId, visibleTo: types.cloud.GroupVisibility) {
-        await this.repository.collection.updateOne({_id: groupId} as mongodb.Filter<any>, {$set: {visibleTo}}, this.repository.getOptions());
     }
     
     private async updateOneWrappingDuplicates(filter: mongodb.Filter<any>, changes: Partial<db.group.Group>) {

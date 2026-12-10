@@ -337,9 +337,10 @@ export type SpaceRosterUser = SpaceStatementUser&{role: ContainerRole};
 export type SpaceRoleChange = ({groupId: types.group.GroupId}|{userId: UserId})&{role: ContainerRole};
 
 /**
- * A space's rules: who of its recipients may do what. `members` is any recipient, directly or through a recipient group; `managers` a recipient whose role, its own
- * or a group's it acts through, is manager; `nobody` nobody, managers included. Deleting the space is a manager's,
- * with no rule; creating it is not gated by them (the creator picks the first recipients).
+ * A space's rules: who of its recipients may do what. `members` is any recipient, directly or through a recipient
+ * group; `managers` a recipient whose role, its own or a group's it acts through, is manager; `nobody` nobody,
+ * managers included. Deleting the space is a manager's, with no rule; creating it is not gated by them (the creator
+ * picks the first recipients).
  */
 export interface SpaceRules {
     /** Who may add recipient groups (a manager group also needs `changeRoles`) */
@@ -484,9 +485,9 @@ export interface ContextInnerPolicy {
 export type GroupRuleWho = "managers"|"members"|"nobody";
 
 /**
- * A group's own rules, one responsibility each.
- * All eight are always present: anything partial, unknown or outside these values is refused. An operation needs every rule whose
- * responsibility it touches, checked against the rules as they stand before it.
+ * A group's own rules, one responsibility each. A group is created with all eight (or the defaults); an update
+ * names any of them and is merged over the stored ones. Anything unknown or outside these values is refused. An
+ * operation needs every rule whose responsibility it touches, checked against the rules as they stand before it.
  *
  * Fixed besides them: any member re-keys its own path (`groupSelfUpdate`) and rotates the group key (rate-limited
  * per member); only a manager deletes the group; nobody removes themselves; a group that has managers keeps at

@@ -22,7 +22,7 @@ import type { StreamNotificationService } from "./StreamNotificationService";
 import type { SpaceNotificationService } from "./SpaceNotificationService";
 import { AclFunctionNameX, CloudAclChecker } from "./CloudAclChecker";
 import { PolicyService } from "./PolicyService";
-import { BasePolicy } from "./BasePolicy";
+import { BasePolicy, meetsRule } from "./BasePolicy";
 import { CloudAccessValidator } from "./CloudAccessValidator";
 import { DbDuplicateError } from "../../error/DbDuplicateError";
 import { ActiveUsersMap } from "../../cluster/master/ipcServices/ActiveUsers";
@@ -148,8 +148,7 @@ export class GroupService extends BaseContainerService {
             if ((current.visibleTo ?? "members") === visibleTo) {
                 return {group: current, changed: false};
             }
-            await groupRepository.setVisibility(current.id, visibleTo);
-            return {group: {...current, visibleTo}, changed: true};
+            return {group: await groupRepository.setBridgeState(current, {visibleTo}, user.userId), changed: true};
         });
         if (changed) {
             this.groupNotificationService.sendUpdatedGroup(group, [], "visibilityChanged");
@@ -249,8 +248,9 @@ export class GroupService extends BaseContainerService {
     async createGroup(cloudUser: CloudUser, resourceId: types.core.ClientResourceId, contextId: types.context.ContextId, type: types.group.GroupType|undefined,
         groupPubKey: types.cloud.GroupPubKey, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.group.GroupData,
         publicMeta: types.group.GroupData, privateMeta: types.group.GroupData, keyId: types.core.KeyId,
-        policy: types.cloud.GroupRules, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
+        rules: types.cloud.GroupRules|undefined, tree: types.cloud.GroupTreeState, statement: types.cloud.GroupTreeCommitStatement,
         groupKeys?: Omit<types.cloud.GroupKeyEntrySet, "group">, visibleTo?: types.cloud.GroupVisibility) {
+        const policy = rules ?? CommitStatement.DEFAULT_RULES;
         const allUsers = Utils.uniqueFromArrays(users, managers);
         this.assertWithinLimit(allUsers.length);
         this.assertWithinLimit(tree.numLeaves, true);
@@ -416,7 +416,8 @@ export class GroupService extends BaseContainerService {
      * Loads the group in `session` and refuses a group no commit is accepted on either.
      */
     private async loadForBridgeState(session: mongodb.ClientSession, executor: Executor, groupId: types.group.GroupId,
-        acl: "context/groupSetRoles"|"context/groupUpdatePolicy", rule: "changeRoles"|"changeRules") {
+        rule: "changeRoles"|"changeRules") {
+        const acl = rule === "changeRoles" ? "context/groupSetRoles" : "context/groupUpdatePolicy";
         const groupRepository = this.repositoryFactory.createGroupRepository(session);
         const group = await groupRepository.get(groupId);
         if (!group) {
@@ -443,7 +444,7 @@ export class GroupService extends BaseContainerService {
             throw new AppException("INVALID_PARAMS", "no rule to change");
         }
         const group = await this.repositoryFactory.withTransaction(async session => {
-            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "context/groupUpdatePolicy", "changeRules");
+            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "changeRules");
             return groupRepository.setBridgeState(oldGroup, {policy: {...oldGroup.policy as types.cloud.GroupRules, ...policy}}, modifier);
         });
         this.groupNotificationService.sendUpdatedGroup(group, [], "policyUpdated");
@@ -457,7 +458,7 @@ export class GroupService extends BaseContainerService {
      */
     async setRoles(executor: Executor, groupId: types.group.GroupId, changes: {userId: types.cloud.UserId, role: types.cloud.ContainerRole}[]) {
         const {group, changed} = await this.repositoryFactory.withTransaction(async session => {
-            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "context/groupSetRoles", "changeRoles");
+            const {groupRepository, group: oldGroup, modifier} = await this.loadForBridgeState(session, executor, groupId, "changeRoles");
             const toManagers: types.cloud.UserId[] = [];
             const toUsers: types.cloud.UserId[] = [];
             for (const change of changes) {
@@ -913,8 +914,9 @@ export class GroupService extends BaseContainerService {
     }
     
     /**
-     * A statement that does not extend the stored latest lost a race to another commit or was planned on a stale read: retryable, answered before any reservation or tree read and charged
-     * to nothing, like the epoch mismatch above. Returns the stored latest, which `unchangedStatement` then uses.
+     * A statement that does not extend the stored latest lost a race to another commit or was planned on a stale
+     * read: retryable, answered before any reservation or tree read and charged to nothing, like the epoch mismatch
+     * above. Returns the stored latest, which `unchangedStatement` then uses.
      */
     private async assertStatementExtendsHead(
         groupRepository: ReturnType<RepositoryFactory["createGroupRepository"]>,
@@ -1168,9 +1170,10 @@ export class GroupService extends BaseContainerService {
      * number of members allowed to cause it rather than by the group; the policy decides who those are.
      *
      * `rotate` and `remove` advance the epoch (a rotation, which any member may do, also spends `rotateBurst`,
-     * `maxGroupRotationsPerMinute` a minute) and stale every container granted to the group; `selfUpdate`
-     * moves no epoch but writes the tree (and shares the per-group `selfUpdate|<groupId>` too); `repair` counts `groupRepairRung` calls, accepted or refused; `refused` counts commits the
-     * bridge refused after hashing the tree, `stale` lost races (`chargingRefusals`).
+     * `maxGroupRotationsPerMinute` a minute) and stale every container granted to the group; `selfUpdate` moves no
+     * epoch but writes the tree (and shares the per-group `selfUpdate|<groupId>` too); `repair` counts
+     * `groupRepairRung` calls, accepted or refused; `refused` counts commits the bridge refused after hashing the
+     * tree, `stale` lost races (`chargingRefusals`).
      */
     private static rateLimitKey(budget: "rotate"|"rotateBurst"|"remove"|"selfUpdate"|"repair"|"refused"|"stale", groupId: types.group.GroupId, userId: types.cloud.UserId): string {
         return `${budget}|${groupId}|${userId}`;
@@ -1323,10 +1326,11 @@ type StatementExpectation = Omit<ExpectedStatement, "treeVersion"|"rosterHash"|"
     & {members: types.cloud.UserId[]};
 
 /**
- * A group's rules are its own (`types.cloud.GroupRules`), never the context's. The context keeps only a veto: it can deny what a rule allows, never allow what it denies. Its
- * `update` narrows `addMembers`, `removeMembers`, `replaceMemberKeys` and both metadata rules,
- * `updatePolicy` narrows `changeRoles`, `changeRules` and `changeVisibility`, `rotateKeys` rotation and `delete`
- * deletion. Reading and listing stay the context's (`get`, `listMy`, `listAll`), as for every container.
+ * A group's rules are its own (`types.cloud.GroupRules`), never the context's. The context keeps only a veto: it can
+ * deny what a rule allows, never allow what it denies. Its `update` narrows `addMembers`, `removeMembers`,
+ * `replaceMemberKeys` and both metadata rules, `updatePolicy` narrows `changeRoles`, `changeRules` and
+ * `changeVisibility`, `rotateKeys` rotation and `delete` deletion. Reading and listing stay the context's (`get`,
+ * `listMy`, `listAll`), as for every container.
  */
 class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
     
@@ -1344,9 +1348,8 @@ class GroupPolicy extends BasePolicy<Omit<db.group.Group, "policy">, never> {
         }
         const isManager = group.managers.includes(user.userId);
         for (const rule of rules) {
-            const who = group.policy[rule];
-            const ruled = who === "members" ? isManager || group.users.includes(user.userId) : who === "managers" && isManager;
-            if (!ruled || !this.contextAllows(user, context, group, GroupPolicy.VETO[rule])) {
+            if (!meetsRule(group.policy[rule], isManager, isManager || group.users.includes(user.userId))
+                || !this.contextAllows(user, context, group, GroupPolicy.VETO[rule])) {
                 throw new AppException("ACCESS_DENIED", `the group's ${rule} rule is not met`);
             }
         }

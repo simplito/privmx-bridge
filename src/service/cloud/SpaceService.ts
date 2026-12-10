@@ -31,6 +31,7 @@ import { Config } from "../../cluster/common/ConfigUtils";
 import { LadderMath } from "./keytree/LadderMath";
 import { LadderArchive } from "./keytree/LadderArchive";
 import { Reservations } from "./Reservations";
+import { meetsRule } from "./BasePolicy";
 import { GroupRepository } from "./GroupRepository";
 import { SpaceRepository } from "./SpaceRepository";
 import type { SpaceAddRecipientsModel, SpaceCreateModel, SpaceGetKeyArchiveModel, SpaceGetStatementsModel, SpaceRemoveRecipientsModel, SpaceUpdateMetaModel } from "../../api/main/context/ContextApiTypes";
@@ -75,8 +76,8 @@ export class SpaceService extends BaseContainerService {
     /** Throws unless `role` (the caller's in the space) meets every one of `rules`. */
     static requireRules(space: Pick<db.space.Space, "rules">, role: types.cloud.ContainerRole, ...rules: (keyof types.cloud.SpaceRules)[]) {
         for (const rule of rules) {
-            const who = space.rules[rule];
-            if (who !== "members" && !(who === "managers" && role === "manager")) {
+            // Every caller here is a recipient, so a member.
+            if (!meetsRule(space.rules[rule], role === "manager", true)) {
                 throw new AppException("ACCESS_DENIED", `the space's ${rule} rule is not met`);
             }
         }
@@ -329,9 +330,16 @@ export class SpaceService extends BaseContainerService {
         return spaces.map(space => ({space, keys: keys.filter(k => k.spaceId === space.id), keyIsStale: SpaceService.isStale(space, groupEpochs)}));
     }
     
-    /** A space and the caller's role in it. A backend (no user) is no caller: it passes as a manager and is served no keys. */
-    private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl) {
-        const space = await this.repositoryFactory.createSpaceRepository().get(id);
+    /**
+     * A space and the caller's role in it. A backend (no user) is no caller: it reads (served no keys) and deletes; it
+     * changes roles and rules through `changeBridgeState`, where only a plain executor skips the rules.
+     */
+    private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl, fresh = false) {
+        // A read in a session is never one shared with a concurrent read (`withSingleFlightCache`), so a retry after
+        // a lost version race does not see the same stale space again.
+        const space = fresh
+            ? await this.repositoryFactory.withTransaction(session => this.repositoryFactory.createSpaceRepository(session).get(id))
+            : await this.repositoryFactory.createSpaceRepository().get(id);
         if (!space) {
             throw new AppException("SPACE_DOES_NOT_EXIST");
         }
@@ -600,10 +608,11 @@ export class SpaceService extends BaseContainerService {
      * scope) needs nothing the space says; any other executor is refused. `change` computes the write from the space
      * as loaded (undefined: nothing to write), and runs again on a fresh read when a concurrent write moved the space.
      */
-    private async changeBridgeState(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl, rule: "changeRoles"|"changeRules",
+    private async changeBridgeState(executor: Executor, id: types.space.SpaceId, rule: "changeRoles"|"changeRules",
         change: (space: db.space.Space) => Partial<db.space.Space>|undefined) {
+        const acl = rule === "changeRoles" ? "context/spaceSetRoles" : "context/spaceUpdateRules";
         for (let attempt = 1; ; attempt++) {
-            const {space, caller} = await this.load(executor, id, acl);
+            const {space, caller} = await this.load(executor, id, acl, true);
             if (caller) {
                 SpaceService.requireRules(space, caller.role, rule);
             }
@@ -631,7 +640,7 @@ export class SpaceService extends BaseContainerService {
         if (roles.size !== changes.length) {
             throw new AppException("INVALID_PARAMS", "a recipient is given twice");
         }
-        const {space, changed} = await this.changeBridgeState(executor, id, "context/spaceSetRoles", "changeRoles", current => {
+        const {space, changed} = await this.changeBridgeState(executor, id, "changeRoles", current => {
             const before = [...current.groups, ...current.users];
             if ([...roles.keys()].some(key => !before.some(r => SpaceService.recipientKey(r) === key))) {
                 throw new AppException("INVALID_PARAMS", "not a recipient of the space");
@@ -657,7 +666,7 @@ export class SpaceService extends BaseContainerService {
         if (Object.keys(rules).length === 0) {
             throw new AppException("INVALID_PARAMS", "no rule to change");
         }
-        const {space} = await this.changeBridgeState(executor, id, "context/spaceUpdateRules", "changeRules", current => ({rules: {...current.rules, ...rules}}));
+        const {space} = await this.changeBridgeState(executor, id, "changeRules", current => ({rules: {...current.rules, ...rules}}));
         this.spaceNotificationService.sendUpdatedSpace(space, "rulesUpdated");
         return space;
     }

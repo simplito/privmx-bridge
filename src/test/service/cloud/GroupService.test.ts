@@ -266,12 +266,11 @@ it("SECURITY: creating a group visible to the context takes the changeVisibility
     }
     const allowed = createGroupService();
     mock(allowed.groupRepository, "createGroup", async () => group);
-    mock(allowed.groupRepository, "setVisibility", async () => {});
     await create(allowed, CommitStatement.DEFAULT_RULES);
     // In the inserted document, no second write.
     hasOneCall(allowed.groupRepository.createGroup);
     assert.strictEqual(allowed.groupRepository.createGroup.mock.calls[0][15], "context");
-    hasNoCalls(allowed.groupRepository.setVisibility);
+    hasNoCalls(allowed.groupRepository.setBridgeState);
 });
 
 it("Should fail to create group as an unknown user", async () => {
@@ -705,16 +704,14 @@ it("SECURITY: the application's backend sets rules and roles whatever the group'
 
 it("SECURITY: setVisibility follows the group's changeVisibility rule", async () => {
     const closed = createGroupService(false, {}, rules({changeVisibility: "nobody"}));
-    mock(closed.groupRepository, "setVisibility", async () => {});
     await expectRefusal("ACCESS_DENIED", () => closed.groupService.setVisibility(janekCloudUser, groupId, "context"));
-    hasNoCalls(closed.groupRepository.setVisibility);
+    hasNoCalls(closed.groupRepository.setBridgeState);
     const member = createGroupService();
-    mock(member.groupRepository, "setVisibility", async () => {});
     await expectRefusal("ACCESS_DENIED", () => member.groupService.setVisibility(aliceCloudUser, groupId, "context"));
     const open = createGroupService(false, {}, rules({changeVisibility: "members"}));
-    mock(open.groupRepository, "setVisibility", async () => {});
     await open.groupService.setVisibility(aliceCloudUser, groupId, "context");
-    hasOneCall(open.groupRepository.setVisibility);
+    const [, changes, modifier] = open.groupRepository.setBridgeState.mock.calls[0];
+    assert.deepStrictEqual([changes, modifier], [{visibleTo: "context"}, alice]);
 });
 
 /** The `groupSetRoles` changes: `toUsers` become users, `toManagers` managers. */

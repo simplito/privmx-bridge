@@ -923,8 +923,9 @@ export interface SpaceRotateKeyModel {
     rungs: types.cloud.SpaceRung[];
     expectedKeyVersion: number;
     /** Delete every recipient's wraps of the versions below the new one, and set the space's `keysPrunedBelow` to the
-     *  new version. Only for a manager of the space (its own role or a group's), else `ACCESS_DENIED`: the bridge cannot open a rung, so it is the manager's
-     *  Endpoint that checks (and repairs) every rung since the last prune before asking. Default false. */
+     *  new version. Only for a manager of the space (its own role or a group's), else `ACCESS_DENIED`: the bridge
+     *  cannot open a rung, so it is the manager's Endpoint that checks (and repairs) every rung since the last prune
+     *  before asking. Default false. */
     prune?: boolean;
     /** Repair rungs, one more rung each for a span of a version below the new one: `atKeyVersion` < the new version,
      *  `targetKeyVersion` one of `LadderMath.rungSpansFor(atKeyVersion, 1)`'s targets, at most one per span, sealed as
@@ -1125,11 +1126,12 @@ export interface IContextApi {
      */
     spaceRemoveRecipients(model: SpaceRemoveRecipientsModel): Promise<SpaceRotateKeyResult>;
     /**
-     * Moves the space to a new key; needs the `rotateKey` rule (by default any recipient). It is what clears `keyIsStale`. Each user may rotate one space
-     * `PMX_MAX_SPACE_ROTATIONS_PER_MINUTE` times a minute (default 3) and `PMX_MAX_SPACE_ROTATIONS_PER_HOUR` times an
-     * hour (default 60); past either it is refused with `SPACE_ROTATION_RATE_LIMIT`, data `{retryAt}`. A rotation that
-     * only replaces a stale key (`keyIsStale`: a recipient group past the epoch the key was wrapped to) is not counted
-     * against the hourly limit, only against a per-minute limit of its own (same value).
+     * Moves the space to a new key; needs the `rotateKey` rule (by default any recipient). It is what clears
+     * `keyIsStale`. Each user may rotate one space `PMX_MAX_SPACE_ROTATIONS_PER_MINUTE` times a minute (default 3)
+     * and `PMX_MAX_SPACE_ROTATIONS_PER_HOUR` times an hour (default 60); past either it is refused with
+     * `SPACE_ROTATION_RATE_LIMIT`, data `{retryAt}`. A rotation that only replaces a stale key (`keyIsStale`: a
+     * recipient group past the epoch the key was wrapped to) is not counted against the hourly limit, only against a
+     * per-minute limit of its own (same value).
      * @param model id of the space, the new key's id and its wraps
      * @returns the new key version
      */
