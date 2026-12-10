@@ -43,6 +43,8 @@ export type AclFunctionNameX =
     | "context/spaceCreate"
     | "context/spaceDelete"
     | "context/spaceAddRecipients"
+    | "context/spaceSetRoles"
+    | "context/spaceUpdateRules"
     | "context/spaceRemoveRecipients"
     | "context/spaceRotateKey"
     | "context/spaceUpdatePublicMeta"
@@ -196,6 +198,8 @@ export class CloudAclChecker {
             "context/spaceCreate": [],
             "context/spaceDelete": ["spaceId"],
             "context/spaceAddRecipients": ["spaceId"],
+            "context/spaceSetRoles": ["spaceId"],
+            "context/spaceUpdateRules": ["spaceId"],
             "context/spaceRemoveRecipients": ["spaceId"],
             "context/spaceRotateKey": ["spaceId"],
             "context/spaceUpdatePublicMeta": ["spaceId"],

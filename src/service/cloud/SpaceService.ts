@@ -48,8 +48,9 @@ export interface SpaceView {
 
 /**
  * A space holds versions of one key, and nothing else: the current version wrapped for several groups and users,
- * each older one reached down a ladder of rungs from a newer one. Its rules are fixed: a recipient reads it and may
- * move it to a new key, a manager changes its recipients and metadata.
+ * each older one reached down a ladder of rungs from a newer one. Any recipient reads it; what else a recipient may
+ * do its rules say (`types.cloud.SpaceRules`), against the roles the bridge keeps. Roles and rules are not signed:
+ * the bridge alone enforces them.
  */
 export class SpaceService extends BaseContainerService {
     
@@ -65,6 +66,30 @@ export class SpaceService extends BaseContainerService {
     static readonly ARCHIVE_PAGE_ROWS = 1024;
     /** Rungs one rotation carries, its own and repairs together. */
     static readonly MAX_REQUEST_RUNGS = 64;
+    
+    /** The rules of a space created without any: what a space allowed before it had rules. */
+    static readonly DEFAULT_RULES: types.cloud.SpaceRules = Object.freeze({
+        addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers", changeRules: "managers",
+        rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers",
+    });
+    
+    /** Throws unless `role` (the caller's in the space) meets every one of `rules`. */
+    static requireRules(space: Pick<db.space.Space, "rules">, role: types.cloud.ContainerRole, ...rules: (keyof types.cloud.SpaceRules)[]) {
+        for (const rule of rules) {
+            const who = space.rules[rule];
+            if (who !== "members" && !(who === "managers" && role === "manager")) {
+                throw new AppException("ACCESS_DENIED", `the space's ${rule} rule is not met`);
+            }
+        }
+    }
+    
+    /** A space stored before statement version 3 (roles still signed, no rules) has nothing a new statement could
+     *  extend, and no rules to judge a change by. Recreated, not migrated, as a group of the earlier format is. */
+    static assertSupported(space: Partial<Pick<db.space.Space, "rules">>) {
+        if (!space.rules) {
+            throw new AppException("SPACE_STATEMENT_INVALID", "the space predates statement version 3: recreate it");
+        }
+    }
     
     constructor(
         repositoryFactory: RepositoryFactory,
@@ -203,16 +228,16 @@ export class SpaceService extends BaseContainerService {
     }
     
     /**
-     * Holds a submitted statement to the history it continues and to the state the bridge is about to store.
-     * Whether its signer was entitled is the readers' question, with one part answered here as well: the
-     * standing the signer claims has to be one it has and one that allows the change. A statement the readers
-     * would refuse must not get into the history, or every reader would stop at it for good.
-     * @returns the role the statement's standing has in the space before the change
+     * Holds a submitted statement to the history it continues and to the state the bridge is about to store, and
+     * the standing it names (a user the space names, or a recipient group the signer belongs to) to one the signer
+     * has. A statement the readers would refuse must not get into the history, or every reader would stop at it for
+     * good. Whether the signer may make the change is the space's rules', checked by the caller of this against the
+     * roles the bridge keeps: no role is signed.
      */
     static assertStatement(st: types.cloud.SpaceStatement, x: {
         spaceId: types.space.SpaceId, contextId: types.context.ContextId, prior?: Pick<db.space.Space, "seq"|"statement"|"groups"|"users">,
-        op: types.cloud.SpaceStatementOp, keyVersion: number, after: Roster, caller: Caller, managerOnly: boolean,
-    }): types.cloud.ContainerRole {
+        op: types.cloud.SpaceStatementOp, keyVersion: number, after: Roster, caller: Caller,
+    }): void {
         const bad = (why: string): never => {
             throw new AppException("SPACE_STATEMENT_INVALID", why);
         };
@@ -262,13 +287,11 @@ export class SpaceService extends BaseContainerService {
         }
         // The standing is judged in the state before the change; a creation has only its own.
         const before = x.prior || x.after;
-        let role: types.cloud.ContainerRole|undefined;
         if (st.via === "") {
             if (st.viaSignature !== "") {
                 bad("viaSignature without via");
             }
-            role = before.users.find(u => u.userId === x.caller.userId && u.pubKey === x.caller.pubKey)?.role;
-            if (!role) {
+            if (!before.users.some(u => u.userId === x.caller.userId && u.pubKey === x.caller.pubKey)) {
                 bad("the signer is not a user the space names: name the group it acts through in via");
             }
         }
@@ -280,12 +303,7 @@ export class SpaceService extends BaseContainerService {
             if (!SpaceStatement.verifyViaSignature(st, group!.groupPubKey)) {
                 bad("viaSignature does not verify under the key the space holds for the group");
             }
-            role = group!.role;
         }
-        if (x.managerOnly && role !== "manager") {
-            bad("the change takes a manager, and the standing the statement names is not one");
-        }
-        return role!;
     }
     
     /**
@@ -320,7 +338,7 @@ export class SpaceService extends BaseContainerService {
         return spaces.map(space => ({space, keys: keys.filter(k => k.spaceId === space.id), keyIsStale: SpaceService.isStale(space, groupEpochs)}));
     }
     
-    /** A space and the caller's standing in it. A backend (no user) is no caller: it passes as a manager and is served no keys. */
+    /** A space and the caller's role in it (the bridge's). A backend (no user) is no caller: it passes as a manager and is served no keys. */
     private async load(executor: Executor, id: types.space.SpaceId, acl: SpaceAcl) {
         const space = await this.repositoryFactory.createSpaceRepository().get(id);
         if (!space) {
@@ -397,7 +415,7 @@ export class SpaceService extends BaseContainerService {
         const id = SpaceService.spaceId(model.contextId, model.resourceId);
         SpaceService.assertStatement(model.statement, {
             spaceId: id, contextId: model.contextId, op: "create", keyVersion: 1, after: {groups, users},
-            caller: {userId: user.userId, pubKey: user.userPubKey, ownGroupIds}, managerOnly: true,
+            caller: {userId: user.userId, pubKey: user.userPubKey, ownGroupIds},
         });
         const now = DateUtils.now();
         const space: db.space.Space = {
@@ -410,6 +428,7 @@ export class SpaceService extends BaseContainerService {
             lastModificationDate: now,
             groups: groups,
             users: users,
+            rules: model.rules ?? SpaceService.DEFAULT_RULES,
             keyId: model.keyId,
             keyVersion: 1,
             keysPrunedBelow: 0,
@@ -438,7 +457,9 @@ export class SpaceService extends BaseContainerService {
     }
     
     async addRecipients(cloudUser: CloudUser, model: SpaceAddRecipientsModel) {
-        const {space, user} = await this.getForChange(cloudUser, model.id, "context/spaceAddRecipients", true);
+        // Handing out the manager role takes changeRoles too.
+        const {space, user} = await this.getForChange(cloudUser, model.id, "context/spaceAddRecipients",
+            "addRecipients", ...(model.recipients.some(r => r.role === "manager") ? ["changeRoles" as const] : []));
         const {groups, users, groupEpochs} = await this.resolveRecipients(space.contextId, model.recipients);
         if (groups.some(g => space.groups.some(x => x.groupId === g.groupId)) || users.some(u => space.users.some(x => x.userId === u.userId))) {
             throw new AppException("INVALID_PARAMS", "a recipient is already in the space");
@@ -450,7 +471,7 @@ export class SpaceService extends BaseContainerService {
         SpaceService.assertKeysCover(model.keys, model.recipients, space.keyVersion, groupEpochs);
         const after = {groups: [...space.groups, ...groups], users: [...space.users, ...users]};
         SpaceService.assertStatement(model.statement, {
-            spaceId: space.id, contextId: space.contextId, prior: space, op: "add", keyVersion: space.keyVersion, after, caller: user, managerOnly: true,
+            spaceId: space.id, contextId: space.contextId, prior: space, op: "add", keyVersion: space.keyVersion, after, caller: user,
         });
         const changed = await this.write(space, user.userId, after, repository => repository.insertKeys(space.id, model.keys), model.statement);
         this.spaceNotificationService.sendUpdatedSpace(changed, "recipientsAdded");
@@ -462,7 +483,7 @@ export class SpaceService extends BaseContainerService {
         const removedGroups = model.groups || [];
         const removedUsers = model.users || [];
         const removing = acl === "context/spaceRemoveRecipients";
-        const {space, user} = await this.getForChange(cloudUser, model.id, acl, removing);
+        const {space, user} = await this.getForChange(cloudUser, model.id, acl, removing ? "removeRecipients" : "rotateKey");
         // First: on a stale read "not a recipient" may only mean somebody removed it already.
         if (model.expectedKeyVersion !== space.keyVersion) {
             throw new AppException("SPACE_VERSION_MISMATCH");
@@ -472,6 +493,10 @@ export class SpaceService extends BaseContainerService {
         }
         if (removedGroups.some(id => !space.groups.some(g => g.groupId === id)) || removedUsers.some(id => !space.users.some(u => u.userId === id))) {
             throw new AppException("INVALID_PARAMS", "not a recipient of the space");
+        }
+        // Removing a manager takes its role away too.
+        if (space.groups.some(g => g.role === "manager" && removedGroups.includes(g.groupId)) || space.users.some(u => u.role === "manager" && removedUsers.includes(u.userId))) {
+            SpaceService.requireRules(space, user.role, "changeRoles");
         }
         const users = space.users.filter(u => !removedUsers.includes(u.userId));
         const staying = space.groups.filter(g => !removedGroups.includes(g.groupId));
@@ -485,16 +510,16 @@ export class SpaceService extends BaseContainerService {
         SpaceService.assertRungs(model.rungs, keyVersion);
         // The new key is wrapped to each group's current epoch: `assertKeysCover` just held the entries to that.
         const groups = staying.map(g => ({...g, groupKeyVersion: heads.get(g.groupId)!.keyVersion, groupPubKey: heads.get(g.groupId)!.groupPubKey}));
-        const standing = SpaceService.assertStatement(model.statement, {
+        SpaceService.assertStatement(model.statement, {
             spaceId: space.id, contextId: space.contextId, prior: space, op: removing ? "remove" : "rotate", keyVersion, after: {groups, users},
-            caller: user, managerOnly: removing,
+            caller: user,
         });
         const prune = model.prune === true;
         const repairs = model.repairRungs ?? [];
-        // What only a manager's standing may add: the bridge cannot open a rung, so a non-manager rotating with garbage
-        // rungs must not take the older wraps with it, nor fill a span with rungs; a manager could delete the space anyway.
-        if (standing !== "manager" && (prune || repairs.length > 0)) {
-            throw new AppException("SPACE_STATEMENT_INVALID", "prune and repairRungs take a statement signed in a manager's standing");
+        // What only a manager may add: the bridge cannot open a rung, so a non-manager rotating with garbage rungs
+        // must not take the older wraps with it, nor fill a span with rungs; a manager could delete the space anyway.
+        if (user.role !== "manager" && (prune || repairs.length > 0)) {
+            throw new AppException("ACCESS_DENIED", "prune and repairRungs take a manager");
         }
         SpaceService.assertRepairs(repairs, keyVersion, model.rungs.length);
         // Every rotation adds a key version every later recipient needs a wrap of, so it is rate-limited
@@ -530,7 +555,8 @@ export class SpaceService extends BaseContainerService {
     }
     
     async updateMeta(cloudUser: CloudUser, model: SpaceUpdateMetaModel, plane: "publicMeta"|"privateMeta") {
-        const {space, user} = await this.getForChange(cloudUser, model.id, plane === "publicMeta" ? "context/spaceUpdatePublicMeta" : "context/spaceUpdatePrivateMeta", true);
+        const {space, user} = await this.getForChange(cloudUser, model.id, plane === "publicMeta" ? "context/spaceUpdatePublicMeta" : "context/spaceUpdatePrivateMeta",
+            plane === "publicMeta" ? "editPublicMeta" : "editPrivateMeta");
         const counter = plane === "publicMeta" ? "publicMetaVersion" : "privateMetaVersion";
         if (model.version !== space[counter]) {
             throw new AppException("SPACE_VERSION_MISMATCH");
@@ -562,20 +588,67 @@ export class SpaceService extends BaseContainerService {
         await repository.deleteTombstonesOfContext(contextId);
     }
     
-    private async getForChange(cloudUser: CloudUser, id: types.space.SpaceId, acl: SpaceAcl, managerOnly: boolean) {
+    /** A space, its recipient caller and the caller's role, after its rules allowed the change. */
+    private async getForChange(cloudUser: CloudUser, id: types.space.SpaceId, acl: SpaceAcl, ...rules: (keyof types.cloud.SpaceRules)[]) {
         const {space, caller} = await this.load(cloudUser, id, acl);
-        if (!caller || (managerOnly && caller.role !== "manager")) {
+        if (!caller) {
             throw new AppException("ACCESS_DENIED");
         }
+        SpaceService.assertSupported(space);
+        SpaceService.requireRules(space, caller.role, ...rules);
         return {space, user: caller};
     }
     
+    /**
+     * Sets the role of recipients already in the space. Bridge state: nothing is signed and the key does not move.
+     * A recipient needs the `changeRoles` rule; the application's backend needs nothing the space says. Either way
+     * the space keeps a manager.
+     */
+    async setRoles(executor: Executor, id: types.space.SpaceId, changes: types.cloud.SpaceRoleChange[]) {
+        const {space, caller} = await this.load(executor, id, "context/spaceSetRoles");
+        SpaceService.assertSupported(space);
+        if (caller) {
+            SpaceService.requireRules(space, caller.role, "changeRoles");
+        }
+        if (new Set(changes.map(c => SpaceService.recipientKey(c))).size !== changes.length) {
+            throw new AppException("INVALID_PARAMS", "a recipient is given twice");
+        }
+        const roleOf = (key: string) => changes.find(c => SpaceService.recipientKey(c) === key)?.role;
+        if (changes.some(c => "groupId" in c ? !space.groups.some(g => g.groupId === c.groupId) : !space.users.some(u => u.userId === c.userId))) {
+            throw new AppException("INVALID_PARAMS", "not a recipient of the space");
+        }
+        if (changes.every(c => ("groupId" in c ? space.groups.find(g => g.groupId === c.groupId)! : space.users.find(u => u.userId === c.userId)!).role === c.role)) {
+            throw new AppException("INVALID_PARAMS", "every recipient named already has that role");
+        }
+        const groups = space.groups.map(g => ({...g, role: roleOf(SpaceService.recipientKey(g)) ?? g.role}));
+        const users = space.users.map(u => ({...u, role: roleOf(SpaceService.recipientKey(u)) ?? u.role}));
+        if (![...groups, ...users].some(r => r.role === "manager")) {
+            throw new AppException("SPACE_LAST_MANAGER");
+        }
+        const changed = await this.write(space, caller?.userId, {groups, users});
+        this.spaceNotificationService.sendUpdatedSpace(changed, "rolesChanged");
+        return changed;
+    }
+    
+    /** Replaces the space's rules: bridge state, as `setRoles`. A recipient needs the `changeRules` rule. */
+    async updateRules(executor: Executor, id: types.space.SpaceId, rules: types.cloud.SpaceRules) {
+        const {space, caller} = await this.load(executor, id, "context/spaceUpdateRules");
+        SpaceService.assertSupported(space);
+        if (caller) {
+            SpaceService.requireRules(space, caller.role, "changeRules");
+        }
+        const changed = await this.write(space, caller?.userId, {rules});
+        this.spaceNotificationService.sendUpdatedSpace(changed, "rulesUpdated");
+        return changed;
+    }
+    
     /** The document and its keys in one transaction, behind the compare-and-swap on the document's version. */
+    /** @param modifier undefined for the application's backend, which is no user of the context. */
     private async write(
-        space: db.space.Space, modifier: types.cloud.UserId, changes: Partial<db.space.Space>,
+        space: db.space.Space, modifier: types.cloud.UserId|undefined, changes: Partial<db.space.Space>,
         alsoInTransaction?: (repository: SpaceRepository) => Promise<void>, statement?: types.cloud.SpaceStatement,
     ) {
-        const all = {...changes, ...(statement ? {seq: statement.seq, statement} : {}), lastModifier: modifier, lastModificationDate: DateUtils.now()};
+        const all = {...changes, ...(statement ? {seq: statement.seq, statement} : {}), ...(modifier ? {lastModifier: modifier} : {}), lastModificationDate: DateUtils.now()};
         await this.repositoryFactory.withTransaction(async session => {
             const repository = this.repositoryFactory.createSpaceRepository(session);
             if (!await repository.update(space, all)) {

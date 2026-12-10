@@ -118,13 +118,13 @@ export class SpaceTests extends BaseTestSet {
             id: spaceId, keyId: "space-key-2" as types.core.KeyId, keys: this.keysFor(recipients, 2, 1), rungs: this.rungsOf(2), expectedKeyVersion: 1,
             statement: await this.next(spaceId, "rotate", me),
         }), "SPACE_KEYS_INVALID");
-        // Bob is only a user of the space: he may not prune, nor bring repair rungs.
+        // Bob is only a user of the space (the bridge's role, not a signed one): he may not prune, nor bring repair rungs.
         const bobRotates = async (extra: {prune?: boolean, repairRungs?: types.cloud.SpaceRung[]}) => (await this.apiOf(bob)).spaceRotateKey({
             id: spaceId, keyId: "space-key-2" as types.core.KeyId, keys: this.keysFor(recipients, 2, 2), rungs: this.rungsOf(2), expectedKeyVersion: 1,
             statement: await this.next(spaceId, "rotate", bob), ...extra,
         });
-        await shouldThrowErrorWithCode2(() => bobRotates({prune: true}), "SPACE_STATEMENT_INVALID");
-        await shouldThrowErrorWithCode2(() => bobRotates({repairRungs: [{atKeyVersion: 1, targetKeyVersion: 1, data: rungData("x")}]}), "SPACE_STATEMENT_INVALID");
+        await shouldThrowErrorWithCode2(() => bobRotates({prune: true}), "ACCESS_DENIED");
+        await shouldThrowErrorWithCode2(() => bobRotates({repairRungs: [{atKeyVersion: 1, targetKeyVersion: 1, data: rungData("x")}]}), "ACCESS_DENIED");
         // Any recipient may rotate.
         const rotated = await (await this.apiOf(bob)).spaceRotateKey({
             id: spaceId, keyId: "space-key-2" as types.core.KeyId, keys: this.keysFor(recipients, 2, 2), rungs: this.rungsOf(2), expectedKeyVersion: 1,
@@ -227,6 +227,34 @@ export class SpaceTests extends BaseTestSet {
     }
     
     @Test()
+    async shouldKeepRolesAndRulesAsBridgeState() {
+        const groupId = await this.createGroup();
+        const spaceId = await this.createSpace([{userId: me, pubKey: myPub, role: "manager"}, {groupId, role: "user"}]);
+        const asBob = await this.apiOf(bob);
+        await this.listenOn(`context/spaces/update|containerId=${spaceId}`);
+        const before = (await this.apis.contextApi.spaceGet({id: spaceId})).space;
+        assert(JSON.stringify(before.rules) === JSON.stringify({addRecipients: "managers", removeRecipients: "managers", changeRoles: "managers",
+            changeRules: "managers", rotateKey: "members", editPublicMeta: "managers", editPrivateMeta: "managers"}), `default rules mismatch: ${JSON.stringify(before.rules)}`);
+        // Bob reaches the space through the group, a user: the rules leave roles and rules to managers.
+        await shouldThrowErrorWithCode2(() => asBob.spaceSetRoles({id: spaceId, changes: [{groupId, role: "manager"}]}), "ACCESS_DENIED");
+        await shouldThrowErrorWithCode2(() => asBob.spaceUpdateRules({id: spaceId, rules: before.rules!}), "ACCESS_DENIED");
+        await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceSetRoles({id: spaceId, changes: [{userId: me, role: "user"}]}), "SPACE_LAST_MANAGER");
+        // Opened to members, bob may write the public metadata; nothing is signed, no key moves.
+        assert(await this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {...before.rules!, editPublicMeta: "members"}}) === "OK", "spaceUpdateRules did not return OK");
+        assert(await asBob.spaceUpdatePublicMeta({id: spaceId, meta: "by bob", version: 1}) === "OK", "bob may write the public metadata now");
+        assert(await this.apis.contextApi.spaceSetRoles({id: spaceId, changes: [{groupId, role: "manager"}]}) === "OK", "spaceSetRoles did not return OK");
+        const after = (await this.apis.contextApi.spaceGet({id: spaceId})).space;
+        assert(after.groups[0].role === "manager" && after.seq === before.seq && after.keyVersion === before.keyVersion, "a role moved, and nothing signed or keyed");
+        // Now a manager through the group, bob may change roles himself.
+        assert(await asBob.spaceSetRoles({id: spaceId, changes: [{userId: me, role: "user"}]}) === "OK", "bob, a manager now, sets a role");
+        await PromiseUtils.wait(1000);
+        const kinds = this.received.filter(e => e.type === "spaceUpdated" && e.data.spaceId === spaceId).map(e => e.data.changeKind);
+        assert(kinds.includes("rulesUpdated") && kinds.includes("rolesChanged"), `no rulesUpdated or rolesChanged event: ${JSON.stringify(kinds)}`);
+        // A rotation can never be closed to everybody.
+        await shouldThrowErrorWithCode2(() => this.apis.contextApi.spaceUpdateRules({id: spaceId, rules: {...before.rules!, rotateKey: "nobody" as "members"}}), "INVALID_PARAMS");
+    }
+    
+    @Test()
     async shouldTakeACreationStatementOnlyFromItsSignerInAStandingItHas() {
         const groupId = await this.createGroup();
         const elsewhere = await this.createGroup();
@@ -259,10 +287,11 @@ export class SpaceTests extends BaseTestSet {
         await refused({unsigned: st => {
             st.spaceId = "11".repeat(32) as types.space.SpaceId;
         }});
-        // Recipients other than the call's: a role, a missing one, a group at a key it does not have, one twice.
+        // Recipients other than the call's: a missing one, a group at a key it does not have, one twice. (Roles are not
+        // in a statement at all: one carrying a role is malformed.)
         await refused({unsigned: st => {
-            st.addedUsers[0].role = "user";
-        }});
+            (st.addedUsers[0] as types.cloud.SpaceRosterUser).role = "user";
+        }}, named, "INVALID_PARAMS");
         await refused({unsigned: st => {
             st.addedGroups = [];
         }});
@@ -339,7 +368,7 @@ export class SpaceTests extends BaseTestSet {
             st.removedUsers.push(me);
         }});
         await refused({unsigned: st => {
-            st.addedUsers.push({...bobDirect, pubKey: bobPub});
+            st.addedUsers.push({userId: bob, pubKey: bobPub});
         }});
         await refused({unsigned: st => {
             st.rosterHash = "00".repeat(32);
@@ -366,12 +395,9 @@ export class SpaceTests extends BaseTestSet {
         await shouldThrowErrorWithCode2(async () => add(await this.next(spaceId, "add", me, {add: [bobDirect]}, {unsigned: st => {
             st.keyCommit = this.commit();
         }})), "SPACE_STATEMENT_INVALID");
-        await shouldThrowErrorWithCode2(async () => add(await this.next(spaceId, "add", me, {add: [bobDirect]}, {unsigned: st => {
-            st.addedUsers[0].role = "manager";
-        }})), "SPACE_STATEMENT_INVALID");
         // Adding somebody already there, or nobody.
         await shouldThrowErrorWithCode2(async () => add(await this.next(spaceId, "add", me, {add: [bobDirect]}, {unsigned: st => {
-            st.addedUsers.push({userId: me, pubKey: myPub, role: "manager"});
+            st.addedUsers.push({userId: me, pubKey: myPub});
         }})), "SPACE_STATEMENT_INVALID");
         await shouldThrowErrorWithCode2(async () => add(await this.next(spaceId, "add", me, {add: [bobDirect]}, {unsigned: st => {
             st.addedUsers = [];
@@ -511,11 +537,11 @@ export class SpaceTests extends BaseTestSet {
         return {groupKeyVersion: epoch, groupPubKey: (epochs ? ECUtils.publicToBase58DER(epochs.get(epoch)!) : myPub) as unknown as types.cloud.GroupPubKey};
     }
     
-    /** Recipients as a statement names them: each group at the epoch and key it is at now. */
+    /** Recipients as a statement names them: each group at the epoch and key it is at now, no roles. */
     private stateOf(recipients: Recipient[]): Roster {
         return {
-            groups: recipients.flatMap(r => "groupId" in r ? [{groupId: r.groupId, role: r.role, ...this.head(r.groupId)}] : []),
-            users: recipients.flatMap(r => "userId" in r ? [{userId: r.userId, pubKey: r.pubKey, role: r.role}] : []),
+            groups: recipients.flatMap(r => "groupId" in r ? [{groupId: r.groupId, ...this.head(r.groupId)}] : []),
+            users: recipients.flatMap(r => "userId" in r ? [{userId: r.userId, pubKey: r.pubKey}] : []),
         };
     }
     

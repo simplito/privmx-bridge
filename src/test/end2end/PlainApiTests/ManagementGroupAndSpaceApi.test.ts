@@ -127,8 +127,8 @@ export class ManagementGroupAndSpaceApiTests extends BaseTestSet {
         const resourceId = this.helpers.generateResourceId();
         const group = (await this.apis.contextApi.groupGet({groupId, scope: "full"})).group;
         const roster: Roster = {
-            groups: [{groupId, role: "user", groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
-            users: [{userId: me, pubKey: myPub, role: "manager"}],
+            groups: [{groupId, groupKeyVersion: group.keyVersion, groupPubKey: group.groupPubKey}],
+            users: [{userId: me, pubKey: myPub}],
         };
         const res = await this.apis.contextApi.spaceCreate({
             contextId: testData.contextId,

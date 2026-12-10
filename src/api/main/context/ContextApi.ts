@@ -392,6 +392,22 @@ export class ContextApi extends BaseApi implements contextApi.IContextApi {
     }
     
     @ApiMethod({})
+    async spaceSetRoles(model: contextApi.SpaceSetRolesModel): Promise<types.core.OK> {
+        const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
+        const space = await this.spaceService.setRoles(cloudUser, model.id, model.changes);
+        this.requestLogger.setContextId(space.contextId);
+        return "OK";
+    }
+    
+    @ApiMethod({})
+    async spaceUpdateRules(model: contextApi.SpaceUpdateRulesModel): Promise<types.core.OK> {
+        const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
+        const space = await this.spaceService.updateRules(cloudUser, model.id, model.rules);
+        this.requestLogger.setContextId(space.contextId);
+        return "OK";
+    }
+    
+    @ApiMethod({})
     async spaceRemoveRecipients(model: contextApi.SpaceRemoveRecipientsModel): Promise<contextApi.SpaceRotateKeyResult> {
         const cloudUser = this.sessionService.validateContextSessionAndGetCloudUser();
         const space = await this.spaceService.rotateKey(cloudUser, model, "context/spaceRemoveRecipients");

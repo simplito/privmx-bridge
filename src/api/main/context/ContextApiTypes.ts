@@ -785,9 +785,12 @@ export interface SpaceInfo {
     createDate: types.core.Timestamp;
     lastModifier: types.cloud.UserId;
     lastModificationDate: types.core.Timestamp;
-    /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of that epoch. */
-    groups: types.cloud.SpaceStatementGroup[];
-    users: types.cloud.SpaceStatementUser[];
+    /** `groupKeyVersion`: the group's epoch the current key version was wrapped to; `groupPubKey`: the group's key of
+     *  that epoch; `role`: bridge state, not signed. */
+    groups: types.cloud.SpaceRosterGroup[];
+    users: types.cloud.SpaceRosterUser[];
+    /** The space's rules; absent on a space stored before statement version 3. */
+    rules?: types.cloud.SpaceRules;
     /** The client's id of the current key version's key. */
     keyId: types.core.KeyId;
     keyVersion: number;
@@ -821,8 +824,12 @@ export interface SpaceCreateModel {
     publicMeta: types.space.SpaceData;
     /** At most 64 KiB plus 4 KiB for the envelope it is sealed in, once base64-decoded. */
     privateMeta: types.space.SpaceData;
-    /** Statement 1, op `create`: signed by the caller, naming the recipients, each group at its current epoch and key. */
+    /** Statement 1, op `create`: signed by the caller, naming the recipients (not their roles), each group at its
+     *  current epoch and key. */
     statement: types.cloud.SpaceStatement;
+    /** The space's rules (`types.cloud.SpaceRules`), all seven; when absent rotateKey `members` and the rest
+     *  `managers`. Kept and enforced by the bridge, not signed. */
+    rules?: types.cloud.SpaceRules;
 }
 
 export interface SpaceGetStatementsModel {
@@ -916,14 +923,13 @@ export interface SpaceRotateKeyModel {
     rungs: types.cloud.SpaceRung[];
     expectedKeyVersion: number;
     /** Delete every recipient's wraps of the versions below the new one, and set the space's `keysPrunedBelow` to the
-     *  new version. Only with a statement in a manager's standing (a user the space names as manager, or a manager
-     *  group it acts through), else `SPACE_STATEMENT_INVALID`: the bridge cannot open a rung, so it is the manager's
+     *  new version. Only for a manager of the space (its own role or a group's), else `ACCESS_DENIED`: the bridge cannot open a rung, so it is the manager's
      *  Endpoint that checks (and repairs) every rung since the last prune before asking. Default false. */
     prune?: boolean;
     /** Repair rungs, one more rung each for a span of a version below the new one: `atKeyVersion` < the new version,
      *  `targetKeyVersion` one of `LadderMath.rungSpansFor(atKeyVersion, 1)`'s targets, at most one per span, sealed as
      *  a normal rung. Stored beside the span's other rungs (never over them), at most 4 per span; together with
-     *  `rungs` at most 64. Only with a statement in a manager's standing (else `SPACE_STATEMENT_INVALID`); a span
+     *  `rungs` at most 64. Only for a manager (else `ACCESS_DENIED`); a span
      *  already full, a span that is no canonical one, or too many rungs is `SPACE_KEYS_INVALID`. */
     repairRungs?: types.cloud.SpaceRung[];
     /** The next statement at the new key version, op `rotate` (or `remove`): `removedGroups`/`removedUsers` name who
@@ -952,7 +958,26 @@ export interface SpaceUpdateMetaModel {
     version: number;
 }
 
-export type SpaceChangeKind = "created"|"recipientsAdded"|"recipientsRemoved"|"keyRotated"|"keyStale"|"metaUpdated";
+/**
+ * Changes a space's recipients' roles: bridge state, so no statement and no new key version. Needs the space's
+ * `changeRoles` rule; refused with `SPACE_LAST_MANAGER` when no manager would be left.
+ */
+export interface SpaceSetRolesModel {
+    id: types.space.SpaceId;
+    /** Recipients addressed as in `spaceAddRecipients` (a user without its key), each with its new role: each at most
+     *  once, at least one of them changing. */
+    changes: types.cloud.SpaceRoleChange[];
+}
+
+/** Replaces a space's rules: bridge state, no statement and no new key version. Needs the `changeRules` rule. */
+export interface SpaceUpdateRulesModel {
+    id: types.space.SpaceId;
+    /** All seven. */
+    rules: types.cloud.SpaceRules;
+}
+
+/** What a `spaceUpdated` event (channel `context/spaces/update`, and `space` for the backend) says changed. */
+export type SpaceChangeKind = "created"|"recipientsAdded"|"recipientsRemoved"|"keyRotated"|"keyStale"|"metaUpdated"|"rolesChanged"|"rulesUpdated";
 
 export interface SpaceChangedEventData {
     spaceId: types.space.SpaceId;
@@ -1072,13 +1097,27 @@ export interface IContextApi {
      */
     spaceDelete(model: SpaceIdModel): Promise<types.core.OK>;
     /**
-     * Adds recipients, with the current version of the key wrapped for each. Managers only.
+     * Adds recipients, with the current version of the key wrapped for each. Needs the `addRecipients` rule (and
+     * `changeRoles` to add a manager).
      * @param model id of the space, the new recipients and their wraps
      * @returns "OK"
      */
     spaceAddRecipients(model: SpaceAddRecipientsModel): Promise<types.core.OK>;
     /**
-     * Removes recipients and moves the space to a new key they do not get. Managers only. Rate-limited with the
+     * Changes the roles of recipients of a space. Not signed, no new key version. Needs the `changeRoles` rule.
+     * @param model id of the space, recipients with their new roles
+     * @returns "OK"
+     */
+    spaceSetRoles(model: SpaceSetRolesModel): Promise<types.core.OK>;
+    /**
+     * Replaces the rules of a space. Not signed, no new key version. Needs the `changeRules` rule.
+     * @param model id of the space, the rules
+     * @returns "OK"
+     */
+    spaceUpdateRules(model: SpaceUpdateRulesModel): Promise<types.core.OK>;
+    /**
+     * Removes recipients and moves the space to a new key they do not get. Needs the `removeRecipients` rule
+     * (and `changeRoles` to remove a manager). Rate-limited with the
      * limits of `spaceRotateKey` but in a budget of its own, so rotations (a writer re-keying a stale space) never use
      * up a manager's allowance to remove.
      * @param model id of the space, who leaves, the new key's id and its wraps for those who stay
@@ -1086,7 +1125,7 @@ export interface IContextApi {
      */
     spaceRemoveRecipients(model: SpaceRemoveRecipientsModel): Promise<SpaceRotateKeyResult>;
     /**
-     * Moves the space to a new key. Any recipient may; it is what clears `keyIsStale`. Each user may rotate one space
+     * Moves the space to a new key; needs the `rotateKey` rule (by default any recipient). It is what clears `keyIsStale`. Each user may rotate one space
      * `PMX_MAX_SPACE_ROTATIONS_PER_MINUTE` times a minute (default 3) and `PMX_MAX_SPACE_ROTATIONS_PER_HOUR` times an
      * hour (default 60); past either it is refused with `SPACE_ROTATION_RATE_LIMIT`, data `{retryAt}`. A rotation that
      * only replaces a stale key (`keyIsStale`: a recipient group past the epoch the key was wrapped to) is not counted
@@ -1096,13 +1135,13 @@ export interface IContextApi {
      */
     spaceRotateKey(model: SpaceRotateKeyModel): Promise<SpaceRotateKeyResult>;
     /**
-     * Replaces the public metadata. Managers only.
+     * Replaces the public metadata. Needs the `editPublicMeta` rule.
      * @param model id of the space, the metadata and the version it replaces
      * @returns "OK"
      */
     spaceUpdatePublicMeta(model: SpaceUpdateMetaModel): Promise<types.core.OK>;
     /**
-     * Replaces the private metadata. Managers only.
+     * Replaces the private metadata. Needs the `editPrivateMeta` rule.
      * @param model id of the space, the metadata and the version it replaces
      * @returns "OK"
      */

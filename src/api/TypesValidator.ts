@@ -100,6 +100,9 @@ export class TypesValidator {
     groupTreeSelfUpdateTransition: Validator;
     groupTreeCommitStatement: ObjectValidator;
     groupRules: ObjectValidator;
+    spaceRules: ObjectValidator;
+    /** `spaceSetRoles` and the backend's `space/changeRoles`: recipients addressed as `spaceAddRecipients` does, without a user's key. */
+    spaceRoleChanges: Validator;
     groupArchiveRung: Validator;
     /** A space rung (`types.cloud.SpaceRung`): one sealed 32-byte key, `iv(12) || ciphertext(32) || tag(16)`, so
      *  exactly 60 bytes decoded; anything else is no rung a reader could open, only storage spent. */
@@ -571,6 +574,16 @@ export class TypesValidator {
         });
         // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
         const who = this.builder.createEnum(["managers", "members", "nobody"]);
+        this.spaceRules = this.builder.createObject({
+            addRecipients: who,
+            removeRecipients: who,
+            changeRoles: who,
+            changeRules: who,
+            // Never nobody: a key nobody may rotate stays stale for good.
+            rotateKey: this.builder.createEnum(["managers", "members"]),
+            editPublicMeta: who,
+            editPrivateMeta: who,
+        });
         this.groupRules = this.builder.createObject({
             addMembers: who,
             removeMembers: who,
@@ -631,6 +644,11 @@ export class TypesValidator {
         this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
         // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
         this.spaceId = this.sha256Hex;
+        // At most a space's recipients (`SpaceService.MAX_RECIPIENTS`, 128).
+        this.spaceRoleChanges = this.builder.createListWithRangeLength(this.builder.createOneOf([
+            this.builder.createObject({groupId: this.groupId, role: this.containerRole}),
+            this.builder.createObject({userId: this.cloudUserId, role: this.containerRole}),
+        ]), 1, 128);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);

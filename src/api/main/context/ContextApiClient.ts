@@ -147,6 +147,14 @@ export class ContextApiClient extends BaseApiClient implements contextApi.IConte
         return this.request("context.spaceAddRecipients", model);
     }
     
+    spaceSetRoles(model: contextApi.SpaceSetRolesModel): Promise<types.core.OK> {
+        return this.request("context.spaceSetRoles", model);
+    }
+    
+    spaceUpdateRules(model: contextApi.SpaceUpdateRulesModel): Promise<types.core.OK> {
+        return this.request("context.spaceUpdateRules", model);
+    }
+    
     spaceRemoveRecipients(model: contextApi.SpaceRemoveRecipientsModel): Promise<contextApi.SpaceRotateKeyResult> {
         return this.request("context.spaceRemoveRecipients", model);
     }

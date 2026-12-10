@@ -37,6 +37,7 @@ export class SpaceConverter {
             lastModificationDate: space.lastModificationDate,
             groups: space.groups,
             users: space.users,
+            ...(space.rules ? {rules: space.rules} : {}),
             keyId: space.keyId,
             keyVersion: space.keyVersion,
             seq: space.seq,

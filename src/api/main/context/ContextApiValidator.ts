@@ -228,11 +228,12 @@ export class ContextApiValidator extends BaseValidator {
             date: this.tv.intNonNegative,
             keyVersion: this.builder.min(this.builder.int, 1),
             keyCommit: this.tv.sha256Hex,
+            // No roles: they are the bridge's, not signed.
             addedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
-                groupId: this.tv.groupId, role: this.tv.containerRole, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
+                groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
             }), SpaceService.MAX_RECIPIENTS),
             addedUsers: this.builder.createListWithMaxLength(this.builder.createObject({
-                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole,
+                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey,
             }), SpaceService.MAX_RECIPIENTS),
             removedGroups: this.builder.createListWithMaxLength(this.tv.groupId, SpaceService.MAX_RECIPIENTS),
             removedUsers: this.builder.createListWithMaxLength(this.tv.cloudUserId, SpaceService.MAX_RECIPIENTS),
@@ -258,6 +259,7 @@ export class ContextApiValidator extends BaseValidator {
             publicMeta: this.tv.spacePublicMeta,
             privateMeta: this.tv.spacePrivateMeta,
             statement: spaceStatement,
+            rules: this.builder.optional(this.tv.spaceRules),
         }));
         this.registerMethod("spaceGet", spaceId);
         this.registerMethod("spaceGetKeyArchive", this.builder.createObject({
@@ -304,6 +306,8 @@ export class ContextApiValidator extends BaseValidator {
             meta: meta,
             version: this.builder.min(this.builder.int, 1),
         });
+        this.registerMethod("spaceSetRoles", this.builder.createObject({id: this.tv.spaceId, changes: this.tv.spaceRoleChanges}));
+        this.registerMethod("spaceUpdateRules", this.builder.createObject({id: this.tv.spaceId, rules: this.tv.spaceRules}));
         this.registerMethod("spaceUpdatePublicMeta", metaUpdate(this.tv.spacePublicMeta));
         this.registerMethod("spaceUpdatePrivateMeta", metaUpdate(this.tv.spacePrivateMeta));
     }
