@@ -612,6 +612,10 @@ export class SpaceService extends BaseContainerService {
         if (caller) {
             SpaceService.requireRules(space, caller.role, "changeRoles");
         }
+        else if (executor.type !== "plain") {
+            // Only the application's backend (which checked its scope) skips the rules.
+            throw new AppException("ACCESS_DENIED");
+        }
         if (new Set(changes.map(c => SpaceService.recipientKey(c))).size !== changes.length) {
             throw new AppException("INVALID_PARAMS", "a recipient is given twice");
         }
@@ -644,6 +648,10 @@ export class SpaceService extends BaseContainerService {
         SpaceService.assertSupported(space);
         if (caller) {
             SpaceService.requireRules(space, caller.role, "changeRules");
+        }
+        else if (executor.type !== "plain") {
+            // Only the application's backend (which checked its scope) skips the rules.
+            throw new AppException("ACCESS_DENIED");
         }
         const changed = await this.write(space, caller?.userId, {rules: {...space.rules, ...rules}});
         this.spaceNotificationService.sendUpdatedSpace(changed, "rulesUpdated");

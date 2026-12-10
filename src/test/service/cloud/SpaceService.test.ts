@@ -593,11 +593,17 @@ describe("a space's rules and roles are the bridge's", () => {
     it("SECURITY: the backend sets roles and rules whatever the space's rules say, but keeps a manager", async () => {
         const closed = {...base, rules: {...SpaceService.DEFAULT_RULES, changeRoles: "nobody", changeRules: "nobody"}} as db.space.Space;
         const {created, writes, events} = service(closed);
-        await created.setRoles({} as never, base.id, [{userId: bob, role: "manager"}]);
-        await created.updateRules({} as never, base.id, SpaceService.DEFAULT_RULES);
+        const backend = {type: "plain", solutions: []} as never;
+        await created.setRoles(backend, base.id, [{userId: bob, role: "manager"}]);
+        await created.updateRules(backend, base.id, SpaceService.DEFAULT_RULES);
         assert.deepStrictEqual(writes.map(w => w.modifier), [undefined, undefined]);
         assert.deepStrictEqual(events, ["rolesChanged", "rulesUpdated"]);
-        await assert.rejects(created.setRoles({} as never, base.id, [{userId: alice, role: "user"}]), (e: unknown) => AppException.is(e, "SPACE_LAST_MANAGER"));
+        await assert.rejects(created.setRoles(backend, base.id, [{userId: alice, role: "user"}]), (e: unknown) => AppException.is(e, "SPACE_LAST_MANAGER"));
+        // Any other executor without a caller (a context executor) is refused: only the backend skips the rules.
+        const contextExecutor = {type: "context", contextId: "c"} as never;
+        await assert.rejects(created.setRoles(contextExecutor, base.id, [{userId: bob, role: "user"}]), denied);
+        await assert.rejects(created.updateRules(contextExecutor, base.id, {editPublicMeta: "members"}), denied);
+        assert.strictEqual(writes.length, 2);
         // A recipient is held to them.
         await assert.rejects(service(closed, {userId: alice, role: "manager"}).created.updateRules({} as never, base.id, SpaceService.DEFAULT_RULES), denied);
     });

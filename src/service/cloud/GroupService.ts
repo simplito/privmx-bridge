@@ -430,6 +430,10 @@ export class GroupService extends BaseContainerService {
                 this.policy.require(user, context, oldGroup, "changeRules");
                 modifier = user.userId;
             });
+            // Only the application's backend (which checked its scope) skips the rules; any other caller is a user.
+            if (!modifier && executor.type !== "plain") {
+                throw new AppException("ACCESS_DENIED");
+            }
             // A group stored before the rules format is recreated, not given rules.
             this.assertTreeCommitsSupported(oldGroup);
             return groupRepository.setRules(oldGroup, policy, modifier);
@@ -459,6 +463,10 @@ export class GroupService extends BaseContainerService {
                 this.policy.require(user, context, oldGroup, "changeRoles");
                 modifier = user.userId;
             });
+            // Only the application's backend (which checked its scope) skips the rules; any other caller is a user.
+            if (!modifier && executor.type !== "plain") {
+                throw new AppException("ACCESS_DENIED");
+            }
             this.assertTreeCommitsSupported(oldGroup);
             const toManagers: types.cloud.UserId[] = [];
             const toUsers: types.cloud.UserId[] = [];

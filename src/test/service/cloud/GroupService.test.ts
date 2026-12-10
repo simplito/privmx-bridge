@@ -218,12 +218,9 @@ function createGroupService(groupReferenced = false, contextPolicy: types.contex
         return {user, context};
     });
     mock(cloudAccessValidator, "checkIfCanExecuteInContext", async (executor, ctx, onCloudUser) => {
-        if (executor.type === "plain") {
-            // The application's backend: its solution is checked, the group's rules are not asked.
+        if (executor.type === "plain" || executor.type === "context") {
+            // No user: the validator checks the solution or the context, and runs no callback.
             return usedContext;
-        }
-        if (executor.type !== "cloud") {
-            throw new Error(`Unsupported executor type=${executor.type}`);
         }
         const ctxId = typeof ctx === "string" ? ctx : ctx.id;
         const {user, context} = await cloudAccessValidator.getUserFromContext(executor, ctxId);
@@ -701,6 +698,12 @@ it("SECURITY: the application's backend sets rules and roles whatever the group'
     assert.deepStrictEqual([users, managers], [[janek], [janek, alice]]);
     // A group that has managers still keeps one.
     await expectRefusal("GROUP_LAST_MANAGER", () => closed.groupService.setRoles(backend, groupId, [{userId: janek, role: "user"}]));
+    // Any other executor without a user (a context executor) is refused: only the backend skips the rules.
+    const contextExecutor = {type: "context", contextId} as const;
+    await expectRefusal("ACCESS_DENIED", () => closed.groupService.setRoles(contextExecutor, groupId, [{userId: alice, role: "user"}]));
+    await expectRefusal("ACCESS_DENIED", () => closed.groupService.updatePolicy(contextExecutor, groupId, CommitStatement.DEFAULT_RULES));
+    assert.strictEqual(closed.groupRepository.setRules.mock.calls.length, 1);
+    assert.strictEqual(closed.groupRepository.setRoles.mock.calls.length, 1);
 });
 
 it("SECURITY: setVisibility follows the group's changeVisibility rule", async () => {
