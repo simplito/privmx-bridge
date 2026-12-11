@@ -595,7 +595,10 @@ export namespace store {
             checksumSize: types.core.SizeInBytes;
             supportsRandomWrite?: boolean;
         };
+        /** The latest entries only, see `StoreFileHistory`. */
         updates?: types.store.StoreFileUpdate[];
+        /** Absent on files written before it existed, see `StoreFileHistory.getVersion`. */
+        version?: types.store.StoreFileVersion;
         supportsRandomWrite?: boolean;
     }
 }

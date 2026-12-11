@@ -31,6 +31,7 @@ import { DbDuplicateError } from "../../error/DbDuplicateError";
 import { LockHelper } from "../misc/LockHelper";
 import { ActiveUsersMap } from "../../cluster/master/ipcServices/ActiveUsers";
 import { BaseContainerService } from "./BaseContainerService";
+import { StoreFileHistory } from "./StoreFileHistory";
 
 /**
  * What a lock request intends to do with the file it names. A shared lock is taken to read,
@@ -528,7 +529,7 @@ export class StoreService extends BaseContainerService {
             throw new AppException("INVALID_KEY");
         }
         await this.checkGroupEpochs(store, this.policy.isForwardSecrecyEnforced(context, store));
-        const currentVersion = ((oldFile.updates || []).length + 1) as types.store.StoreFileVersion;
+        const currentVersion = StoreFileHistory.getVersion(oldFile);
         if (typeof(model.version) === "number" && currentVersion !== model.version && model.force !== true) {
             throw new AppException("INVALID_VERSION", `version does not match, get: ${model.version}, expected: ${currentVersion}`);
         }
@@ -579,7 +580,7 @@ export class StoreService extends BaseContainerService {
             if (!oldFile.supportsRandomWrite) {
                 throw new AppException("UNSUPPORTED_OPERATION", "Random write can be only executed on files supporting this operation");
             }
-            const currentVersion = ((oldFile.updates || []).length + 1) as types.store.StoreFileVersion;
+            const currentVersion = StoreFileHistory.getVersion(oldFile);
             if (currentVersion !== model.version && model.force !== true) {
                 throw new AppException("INVALID_VERSION", `version does not match, get: ${model.version}, expected: ${currentVersion}`);
             }
@@ -608,7 +609,7 @@ export class StoreService extends BaseContainerService {
             throw new AppException("INVALID_KEY");
         }
         await this.checkGroupEpochs(store, this.policy.isForwardSecrecyEnforced(context, store));
-        const currentVersion = ((oldFile.updates || []).length + 1) as types.store.StoreFileVersion;
+        const currentVersion = StoreFileHistory.getVersion(oldFile);
         if (typeof(model.version) === "number" && currentVersion !== model.version && model.force !== true) {
             throw new AppException("INVALID_VERSION", `version does not match, get: ${model.version}, expected: ${currentVersion}`);
         }
@@ -774,7 +775,7 @@ export class StoreService extends BaseContainerService {
     }
     
     private getFileVersion(file: db.store.StoreFile) {
-        return (file.updates || []).length + 1;
+        return StoreFileHistory.getVersion(file);
     }
     
     // ============================
