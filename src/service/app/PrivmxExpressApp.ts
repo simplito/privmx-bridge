@@ -94,7 +94,7 @@ export class PrivmxExpressApp {
         
         this.expressApp.get("/metrics", (req, res) => {
             return this.onRequest("metrics", req, res, async (context): Promise<EngineResponse> => {
-                if (!this.config.metrics.enabled) {
+                if (!this.config.metrics.enabled || !this.config.metrics.username || !this.config.metrics.password) {
                     return {code: 404, body: "Not found"};
                 }
                 if (!req.headers.authorization || !this.checkMetricsBasicAuthorization(req.headers.authorization)) {
