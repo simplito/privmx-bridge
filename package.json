@@ -70,7 +70,7 @@
     "long": "^2.4.0",
     "mkdirp": "^1.0.4",
     "moment-timezone": "^0.5.45",
-    "mongodb": "^6.7.0",
+    "mongodb": "^7.10.0",
     "msgpackr": "^1.11.5",
     "notp": "^2.0.3",
     "pino": "^10.0.0",
@@ -156,7 +156,7 @@
       "@types/privmx-timeline-db": "^1.0.202407121438",
       "adv-validator": "^1.0.3",
       "jsx-to-str": "^1.1.2",
-      "mongodb": "^6.7.0"
+      "mongodb": "^7.10.0"
     },
     "ignore": [
       "plugins",
