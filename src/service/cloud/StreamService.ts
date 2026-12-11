@@ -410,6 +410,36 @@ export class StreamService extends BaseContainerService {
         }
     }
     
+    async restartSubscriberIce(cloudUser: CloudUser, streamRoomId: types.stream.StreamRoomId, websocket: WebSocketExtendedWithJanus, wsId: types.core.WsId) {
+        const { streamRoom, ctx } = await this.ensureActiveStreamRoomWithAcl(cloudUser, streamRoomId, websocket, wsId, "stream/streamUpdateSubscriptions");
+        return ctx.runExclusive(roomLockKey(streamRoom.id), async () => {
+            const existingJanusSession = this.findJanusSession(ctx, JanusConstants.SESSION_TYPE.SUBSCRIBER, streamRoom.janusRoomId);
+            if (!existingJanusSession) {
+                throw new AppException("NOT_CONNECTED_TO_THE_ROOM");
+            }
+            const janusSession = existingJanusSession.session;
+            let res;
+            try {
+                // the plugin owns the subscriber's offer, so the restart is asked for rather than offered
+                res = await ctx.ws.janusVideoRoomPluginApi.restartSubscriberIce({
+                    janus: "message",
+                    session_id: janusSession.id,
+                    plugin: JanusConstants.PLUGIN,
+                    handle_id: janusSession.handle,
+                    body: { request: JanusConstants.REQUEST.CONFIGURE, restart: true },
+                });
+            }
+            catch (e) {
+                if (e instanceof AppException) {
+                    throw e;
+                }
+                throw new AppException("MEDIA_SERVER_ERROR", "Failed to restart subscriber ICE");
+            }
+            // Janus may answer with the new offer in place, or send it afterwards as a reoffer event
+            return { sessionId: janusSession.id, offer: res.jsep ? res.jsep : undefined };
+        });
+    }
+    
     private async modifyExistingRemoteSubscriptions(existingJanusSession: JanusSession, ctx: JanusContext, subscriptionsToAdd: StreamSubscription[], subscriptionsToRemove: StreamSubscription[]) {
         const mappedStreamsToAdd = subscriptionsToAdd.map(x => ({ feed: x.streamId, mid: x.streamTrackId }));
         const mappedStreamsToRemove = subscriptionsToRemove.map(x => ({ feed: x.streamId, mid: x.streamTrackId }));
@@ -439,7 +469,12 @@ export class StreamService extends BaseContainerService {
                 res = await ctx.ws.janusVideoRoomPluginApi.unsubscribeOnExisting(baseRequest as UnsubscribeOnExistingRequest);
             }
         }
-        catch {
+        catch (e) {
+            // the plugin api already turned the Janus error into a specific one, so keep it instead of
+            // flattening every cause into the same message
+            if (e instanceof AppException) {
+                throw e;
+            }
             throw new AppException("MEDIA_SERVER_ERROR", "Modify subscription failed");
         }
         
@@ -730,6 +765,9 @@ export class StreamService extends BaseContainerService {
             for (const published of [...current.publishedStreams]) {
                 current.removePublishedStream(published.id as unknown as WebRtcTypes.StreamId);
             }
+            // unpublishing tears the publisher's PeerConnection down on the media server, so the next
+            // publication has to wait for webrtcup again before it is announced as published
+            current.peerConnectionEstablished = false;
             
             this.streamNotificationService.sendStreamUnpublishedEvent(streamRoom, {
                 streamRoomId: streamRoom.id,
@@ -936,9 +974,7 @@ export class StreamService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(streamRoom, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !streamRoom.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(streamRoom, users);
         
         this.streamNotificationService.sendStreamCustomEvent(streamRoom, keyId, data, { id: user.userId, pub: user.userPubKey }, customChannelName, users);
         return streamRoom;

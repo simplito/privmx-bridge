@@ -17,11 +17,22 @@ import * as types from "../types";
 import { StringChecker } from "../utils/StringChecker";
 import * as ByteBuffer from "bytebuffer";
 import { Crypto } from "../utils/crypto/Crypto";
+import { TreeMath } from "../service/cloud/keytree/TreeMath";
+import { CommitStatement } from "../service/cloud/keytree/CommitStatement";
+import { SpaceService } from "../service/cloud/SpaceService";
 
 export interface CustomValidatorWithLength extends AdvValidator.Types.CustomValidator, AdvValidator.Types.WithLengthValidator {
 }
 
 export class TypesValidator {
+    
+    /** What a client may store in a space's metadata plane, counted as the bytes it encoded (base64 decoded). */
+    static readonly SPACE_META_MAX_BYTES = 64 * 1024;
+    /**
+     * What the private plane's envelope may add on top: the Endpoint seals it in a space envelope (version, key
+     * ids, IV, tag and binding), well under 1 KiB; 4 KiB leaves room for its format to grow.
+     */
+    static readonly SPACE_META_ENVELOPE_BYTES = 4 * 1024;
     
     /** The largest group the protocol accepts. Every group-shaped limit derives from this one number. */
     static readonly MAX_GROUP_MEMBERS = 16384;
@@ -40,6 +51,8 @@ export class TypesValidator {
     
     byteBuffer: CustomValidatorWithLength;
     eccPub: Validator;
+    /** The canonical public key: one string per point. Use it for every public key the Bridge compares as a string. */
+    eccPubCompressed: Validator;
     base64: CustomValidatorWithLength;
     bi10: Validator;
     bi16: Validator;
@@ -74,15 +87,29 @@ export class TypesValidator {
     cloudKeyEntrySet: Validator;
     groupId: Validator;
     groupData: Validator;
+    /** A space's public metadata: at most `SPACE_META_MAX_BYTES` decoded, so a page of spaces stays a few megabytes. */
+    spacePublicMeta: Validator;
+    /** A space's private metadata: `SPACE_META_MAX_BYTES` plus `SPACE_META_ENVELOPE_BYTES` for the envelope it is
+     *  sealed in, decoded. */
+    spacePrivateMeta: Validator;
     groupPubKey: Validator;
     groupTreeNode: Validator;
     groupTreeEdge: Validator;
     groupTreeState: Validator;
     groupTreeRefreshedNode: Validator;
     groupTreeTransition: Validator;
-    groupTreeSeatedNode: Validator;
     groupTreeAdditionTransition: Validator;
+    groupTreeSelfUpdateTransition: Validator;
+    groupTreeCommitStatement: ObjectValidator;
+    groupRules: ObjectValidator;
+    groupRulesUpdate: ObjectValidator;
+    spaceRules: ObjectValidator;
+    /** `spaceSetRoles` and the backend's `space/changeRoles`: recipients addressed as `spaceAddRecipients` does, without a user's key. */
+    spaceRoleChanges: Validator;
     groupArchiveRung: Validator;
+    /** A space rung (`types.cloud.SpaceRung`): one sealed 32-byte key, `iv(12) || ciphertext(32) || tag(16)`, so
+     *  exactly 60 bytes decoded; anything else is no rung a reader could open, only storage spent. */
+    spaceRung: Validator;
     groupGrant: Validator;
     cloudGroupKeyEntrySet: Validator;
     cloudGroupKeyEntrySetForNewGroup: Validator;
@@ -130,6 +157,18 @@ export class TypesValidator {
     kvdbData: Validator;
     kvdbEntryKey: Validator;
     uuidv4: Validator;
+    /** A random uuid v4, as every container takes, or the 64 hex digits of a digest: a group or space whose id has to
+     *  follow from something the application already has (the entity it belongs to) names itself by a hash of it. */
+    derivableResourceId: Validator;
+    /** 32 bytes as lowercase hex: a SHA-256 digest. */
+    sha256Hex: Validator;
+    /** A statement's link to the one before: `sha256Hex`, or "" at seq 1. */
+    prevDigest: Validator;
+    groupVisibility: Validator;
+    containerRole: Validator;
+    /** `groupSetRoles` and the backend's `group/changeRoles`: at least one member, each with the role it ends in. */
+    groupRoleChanges: Validator;
+    spaceId: Validator;
     stringOrNull: Validator;
     numberOrNull: Validator;
     containerAccessScope: Validator;
@@ -158,6 +197,17 @@ export class TypesValidator {
                 throw new Error("Expected Ecc public key");
             }
             return;
+        });
+        this.eccPubCompressed = this.builder.createCustom(value => {
+            if (typeof(value) !== "string") {
+                throw new Error("Expected string");
+            }
+            // One string per key: the grant-key reuse check compares keys as strings, and a re-encoded key (uncompressed, hybrid) passes
+            // for a new one. A throw from the decode (a compressed x with no point) is a refusal too, as in `eccPub`.
+            const ecc = ECUtils.publicFromBase58DER(value as types.core.EccPubKey);
+            if (ecc === null || ECUtils.publicToBase58DER(ecc) !== value) {
+                throw new Error("Expected a compressed Ecc public key");
+            }
         });
         this.base64 = this.builder.createCustom((value, validator, checker) => {
             if (typeof(value) !== "string") {
@@ -271,11 +321,16 @@ export class TypesValidator {
         // Unlike a thread's or a store's, a group's data carries the endpoint's DIO, which names every member —
         // ~19 B each, measured. At 16 KB a group could not pass ~870 members; 1 MB covers all 16 384 seats.
         this.groupData = this.unknown1Mb;
-        this.groupPubKey = this.eccPub;
+        this.spacePublicMeta = this.spaceMetaOf(TypesValidator.SPACE_META_MAX_BYTES);
+        this.spacePrivateMeta = this.spaceMetaOf(TypesValidator.SPACE_META_MAX_BYTES + TypesValidator.SPACE_META_ENVELOPE_BYTES);
+        this.groupPubKey = this.eccPubCompressed;
         this.groupTreeNode = this.builder.createObject({
             nodeIndex: this.intNonNegative,
             generation: this.intNonNegative,
-            publicKey: this.eccPub,
+            publicKey: this.eccPubCompressed,
+            // Accepted for symmetry with what `groupGet` serves, and ignored: the bridge sets it to the seq of the
+            // statement the node arrives with.
+            setBy: this.builder.optional(this.intNonNegative),
         });
         this.groupTreeEdge = this.builder.createObject({
             isGrantEdge: this.builder.optional(this.builder.bool),
@@ -316,43 +371,86 @@ export class TypesValidator {
         });
         this.groupTreeRefreshedNode = this.builder.createObject({
             nodeIndex: this.intNonNegative,
-            fromGeneration: this.intNonNegative,
+            // Absent when the node has no record yet: there is no generation it was read at.
+            fromGeneration: this.builder.optional(this.intNonNegative),
             generation: this.intNonNegative,
-            publicKey: this.eccPub,
+            publicKey: this.eccPubCompressed,
         });
-        // A transition touches the union of the affected leaves' paths: `log2(16384) = 14` nodes each, fewer once
-        // they overlap. `MAX_GROUP_BATCH * 14` bounds the union, and the caps sit above that — still an order of
-        // magnitude below the 32 768 a whole tree needs.
+        // A creation sets every keyed node (one per bucket of 2^BUCKET_LEVEL seats, minus one), and an addition the
+        // newcomers' paths. Its edges are what those nodes owe, and a node whose sibling subtree is all blank wraps
+        // to every member under it — so the edge cap is the whole-tree one, not `O(log n)`.
+        const maxCommitNodes = TypesValidator.MAX_GROUP_MEMBERS / 2 ** TreeMath.BUCKET_LEVEL;
+        const maxCommitEdges = 2 * TypesValidator.MAX_GROUP_MEMBERS;
         this.groupTreeTransition = this.builder.createObject({
             baseKeyVersion: this.builder.min(this.builder.int, 0),
             blankedPositions: this.builder.createListWithMaxLength(this.intNonNegative, TypesValidator.MAX_GROUP_BATCH),
-            refreshedNodes: this.builder.createListWithMaxLength(this.groupTreeRefreshedNode, 2048),
-            edges: this.builder.createListWithMaxLength(this.groupTreeEdge, 4096),
-        });
-        this.groupTreeSeatedNode = this.builder.createObject({
-            nodeIndex: this.intNonNegative,
-            // Absent when growth mints the node: there is no generation it was read at.
-            fromGeneration: this.builder.optional(this.intNonNegative),
-            generation: this.intNonNegative,
-            publicKey: this.eccPub,
+            refreshedNodes: this.builder.createListWithMaxLength(this.groupTreeRefreshedNode, maxCommitNodes),
+            edges: this.builder.createListWithMaxLength(this.groupTreeEdge, maxCommitEdges),
         });
         this.groupTreeAdditionTransition = this.builder.createObject({
             baseKeyVersion: this.builder.min(this.builder.int, 0),
             positions: this.builder.createListWithMaxLength(this.intNonNegative, TypesValidator.MAX_GROUP_BATCH),
-            seatedNodes: this.builder.createListWithMaxLength(this.groupTreeSeatedNode, 2048),
-            edges: this.builder.createListWithMaxLength(this.groupTreeEdge, 4096),
+            seatedNodes: this.builder.createListWithMaxLength(this.groupTreeRefreshedNode, maxCommitNodes),
+            edges: this.builder.createListWithMaxLength(this.groupTreeEdge, maxCommitEdges),
+        });
+        this.groupTreeSelfUpdateTransition = this.builder.createObject({
+            baseKeyVersion: this.builder.min(this.builder.int, 0),
+            refreshedNodes: this.builder.createListWithMaxLength(this.groupTreeRefreshedNode, maxCommitNodes),
+            edges: this.builder.createListWithMaxLength(this.groupTreeEdge, maxCommitEdges),
+        });
+        const hexValidator = (re: RegExp, message: string) => this.builder.createCustom(value => {
+            if (typeof value !== "string" || !re.test(value)) {
+                throw new Error(message);
+            }
+        });
+        this.sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
+        this.prevDigest = this.builder.createOneOf([this.builder.createConst(""), this.sha256Hex]);
+        this.containerRole = this.builder.createEnum(["user", "manager"]);
+        this.groupRoleChanges = this.builder.createListWithRangeLength(this.builder.createObject({
+            userId: this.cloudUserId,
+            role: this.containerRole,
+        }), 1, TypesValidator.MAX_GROUP_BATCH);
+        this.groupVisibility = this.builder.createEnum(["members", "context"]);
+        const memberList = this.builder.createListWithMaxLength(this.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS);
+        // Shape only. Whether each field says what it must is `CommitStatement.validate`'s job.
+        this.groupTreeCommitStatement = this.builder.createObject({
+            seq: this.builder.min(this.builder.int, 1),
+            prevDigest: this.prevDigest,
+            op: this.builder.createEnum(["create", "add", "remove", "selfUpdate", "rotate", "reseat"]),
+            groupId: this.builder.maxLength(this.builder.string, 128),
+            treeVersion: this.intNonNegative,
+            date: this.intNonNegative,
+            keyVersion: this.builder.min(this.builder.int, 1),
+            groupPubKey: this.groupPubKey,
+            rosterVersion: this.builder.min(this.builder.int, 1),
+            rosterHash: this.sha256Hex,
+            treeHash: this.sha256Hex,
+            committer: this.cloudUserId,
+            committerPubKey: this.cloudUserPubKey,
+            committerSeat: this.intNonNegative,
+            path: this.builder.createListWithMaxLength(this.builder.createObject({
+                nodeIndex: this.intNonNegative,
+                generation: this.intNonNegative,
+                publicKey: this.eccPubCompressed,
+                subtreeHash: this.sha256Hex,
+            }), maxCommitNodes),
+            added: memberList,
+            removed: memberList,
+            signature: this.eccSignature,
         });
         this.groupArchiveRung = this.builder.createObject({
             atKeyVersion: this.builder.min(this.builder.int, 1),
             targetKeyVersion: this.builder.min(this.builder.int, 1),
-            recipientKind: this.builder.optional(this.builder.createEnum(["epoch", "user", "group"])),
-            recipient: this.builder.optional(this.builder.maxLength(this.builder.string, 128)),
-            data: this.userKeyData,
-            author: this.builder.optional(this.cloudUserId),
+            data: this.builder.maxLength(this.base64, 4096),
+        });
+        this.spaceRung = this.builder.createObject({
+            atKeyVersion: this.builder.min(this.builder.int, 1),
+            targetKeyVersion: this.builder.min(this.builder.int, 1),
+            data: this.builder.length(this.base64, 60),
         });
         this.groupGrant = this.builder.createObject({
             groupId: this.groupId,
-            role: this.builder.createEnum(["user", "manager"]),
+            role: this.containerRole,
         });
         this.cloudGroupKeyEntrySet = this.builder.createObject({
             group: this.groupId,
@@ -477,6 +575,23 @@ export class TypesValidator {
         this.containerPolicy = this.builder.addFields(this.containerWithoutItemPolicy, {
             item: this.builder.optional(this.itemPolicy),
         });
+        const who = this.builder.createEnum(["managers", "members", "nobody"]);
+        // Any subset of a space's rules, merged over the stored ones (or the defaults at creation); a misspelt or
+        // unknown rule is refused. Whether an update names any is the service's check.
+        this.spaceRules = this.builder.createObject({
+            addGroupRecipients: this.builder.optional(who),
+            addUserRecipients: this.builder.optional(who),
+            removeRecipients: this.builder.optional(who),
+            changeRoles: this.builder.optional(who),
+            changeRules: this.builder.optional(who),
+            // Never nobody: a key nobody may rotate stays stale for good.
+            rotateKey: this.builder.optional(this.builder.createEnum(["managers", "members"])),
+            editPublicMeta: this.builder.optional(who),
+            editPrivateMeta: this.builder.optional(who),
+        });
+        // A group's rules: closed enums, all eight required, nothing else, so a rule cannot be left out or misspelt.
+        this.groupRules = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, who])));
+        this.groupRulesUpdate = this.builder.createObject(Object.fromEntries(CommitStatement.RULE_FIELDS.map(field => [field, this.builder.optional(who)])));
         this.contextPolicy = this.builder.addFields(this.itemPolicy, {
             thread: this.builder.optional(this.containerPolicy),
             store: this.builder.optional(this.containerPolicy),
@@ -487,7 +602,7 @@ export class TypesValidator {
         });
         this.limit = this.builder.range(this.builder.int, 1, 100);
         this.sortOrder = this.builder.createEnum(["asc", "desc"]);
-        this.plainApiWsChannelName = this.builder.createEnum(["thread", "store", "stream", "inbox", "kvdb"]);
+        this.plainApiWsChannelName = this.builder.createEnum(["thread", "store", "stream", "inbox", "kvdb", "group", "space"]);
         this.wsChannelName = this.builder.createCustom((value) => {
             const alphaNumericalRegex = /^[a-zA-Z0-9,/_|=:-]*$/;
             if (typeof value !== "string") {
@@ -524,6 +639,13 @@ export class TypesValidator {
                 throw new Error("Value has to be uuid v4");
             }
         });
+        this.derivableResourceId = this.builder.createOneOf([this.uuidv4, this.sha256Hex]);
+        // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
+        this.spaceId = this.sha256Hex;
+        this.spaceRoleChanges = this.builder.createListWithRangeLength(this.builder.createOneOf([
+            this.builder.createObject({groupId: this.groupId, role: this.containerRole}),
+            this.builder.createObject({userId: this.cloudUserId, role: this.containerRole}),
+        ]), 1, SpaceService.MAX_RECIPIENTS);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);
         this.numberOrNull = this.builder.createOneOf([this.builder.nullValue, this.builder.int]);
         this.containerAccessScope = this.builder.createEnum(["ALL", "MANAGER", "USER", "MEMBER", "OWNER"]);
@@ -557,6 +679,20 @@ export class TypesValidator {
                     acls: acls,
                 }),
             ]), maxEntryLength),
+        });
+    }
+    
+    /**
+     * A space metadata validator measuring what was encoded: a base64 string counts its decoded bytes, so the cap is
+     * the client's own size and not three quarters of it. Anything else is counted as is.
+     */
+    private spaceMetaOf(maxBytes: number) {
+        return this.builder.createCustom(value => {
+            const b64 = typeof value === "string" ? StringChecker.getBase64Info(value) : {valid: false as const};
+            const size = b64.valid ? b64.length : this.getValueSize(value, "<root>");
+            if (size > maxBytes) {
+                throw new Error("Invalid length! Expected max " + maxBytes + " bytes, get " + size);
+            }
         });
     }
     

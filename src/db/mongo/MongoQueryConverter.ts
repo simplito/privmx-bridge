@@ -15,29 +15,70 @@ export class MongoQueryConverter {
     
     private static readonly whitelist: string[] = ["id", "userId", "creator", "createDate", "created", "userPubKey", "lastModifier", "lastModificationDate", "lastModificationDate", "users", "messages", "author", "lastEntryDate", "entries", "lastFileDate", "files", "size", "entryKey"];
     
-    static convertQuery(query: types.core.Query, rootField?: string): {$match: unknown} {
+    /**
+     * @param metaPath where the queryable copy of the public metadata sits in the documents being matched, as a
+     * dotted path. A container keeps it inside the client's blob (`data.publicMetaObject`, the default); a space
+     * keeps it in a field of its own, and a group's is joined in from another collection.
+     */
+    static convertQuery(query: types.core.Query, metaPath?: string): {$match: unknown} {
         const match = {
-            $match: this.convertQueryRecursievly(query, rootField),
+            $match: this.convertQueryRecursievly(query, metaPath),
         };
         return match;
     }
     
-    private static convertQueryRecursievly(query: types.core.Query, rootField?: string): any {
+    /** Whether the query reaches past the document's own `#` fields into the public metadata beside it. */
+    static referencesPublicMeta(query: types.core.Query): boolean {
         if (this.isAndQuery(query)) {
-            return {$and: query.$and.map(q => this.convertQueryRecursievly(q, rootField))};
+            return query.$and.some(q => this.referencesPublicMeta(q));
         }
         if (this.isOrQuery(query)) {
-            return {$or: query.$or.map(q => this.convertQueryRecursievly(q, rootField))};
+            return query.$or.some(q => this.referencesPublicMeta(q));
         }
         if (this.isNorQuery(query)) {
-            return {$nor: query.$nor.map(q => this.convertQueryRecursievly(q, rootField))};
+            return query.$nor.some(q => this.referencesPublicMeta(q));
         }
-        const matchConditions = Object.entries(query).map(([key, value]) => ({
-            [this.convertName(key, rootField)]: this.parseValue(value),
-        }));
+        return Object.keys(query).some(key => !key.startsWith("#"));
+    }
+    
+    private static convertQueryRecursievly(query: types.core.Query, metaPath?: string): any {
+        if (this.isAndQuery(query)) {
+            return {$and: query.$and.map(q => this.convertQueryRecursievly(q, metaPath))};
+        }
+        if (this.isOrQuery(query)) {
+            return {$or: query.$or.map(q => this.convertQueryRecursievly(q, metaPath))};
+        }
+        if (this.isNorQuery(query)) {
+            return {$nor: query.$nor.map(q => this.convertQueryRecursievly(q, metaPath))};
+        }
+        const matchConditions = Object.entries(query).map(([key, value]) => this.condition(key, value, metaPath));
         return {
             $and: matchConditions,
         };
+    }
+    
+    /**
+     * One field of a query, as the stage matches it.
+     *
+     * A `null` asked of a public-metadata field is asked of a field that is there and holds null. Mongo matches a
+     * missing path against `null` as well, so without `$exists` a query for `{name: null}` would serve every
+     * document whose public metadata is not a JSON object at all — the ones a `#`-less query is meant to pass over.
+     * A `#` field is the document's own and keeps the plain comparison, and so does a query that names `$exists`
+     * itself: that one has already said which of the two it means.
+     */
+    private static condition(key: string, value: types.core.PropertyQuery, metaPath?: string) {
+        const name = this.convertName(key, metaPath);
+        const parsed = this.parseValue(value);
+        if (key.startsWith("#")) {
+            return {[name]: parsed};
+        }
+        if (parsed === null) {
+            return {[name]: {$eq: null, $exists: true}};
+        }
+        if (typeof parsed === "object" && parsed.$eq === null && !("$exists" in parsed)) {
+            return {[name]: {...parsed, $exists: true}};
+        }
+        return {[name]: parsed};
     }
     
     private static parseValue(value: types.core.PropertyQuery) {
@@ -76,7 +117,7 @@ export class MongoQueryConverter {
         return "$nor" in query;
     }
     
-    private static convertName(originalString: string, rootField?: string) {
+    private static convertName(originalString: string, metaPath?: string) {
         if (originalString.startsWith("#")) {
             const field = originalString.substring(1);
             if (!this.whitelist.includes(field)) {
@@ -84,7 +125,7 @@ export class MongoQueryConverter {
             }
             return field === "id" ? "_id" : field;
         }
-        return originalString.startsWith("#") ? originalString.substring(1) : `${rootField || "data"}.publicMetaObject.${originalString}`;
+        return `${metaPath || "data.publicMetaObject"}.${originalString}`;
     }
     
     private static escapeRegexValue(str: string) {

@@ -17,13 +17,15 @@ import * as assert from "assert";
 import * as mongodb from "mongodb";
 import { GroupRepository } from "../../../service/cloud/GroupRepository";
 import { GroupStateRepository } from "../../../service/cloud/GroupStateRepository";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 import { MongoObjectRepository } from "../../../db/mongo/MongoObjectRepository";
 import { API_ERROR_CODES, AppException } from "../../../api/AppException";
-import { createFake, createMock, hasNoCalls, hasOneCall, mock } from "../../testUtils/TestUtils";
-import { additionTransition, buildTree, removalTransition, rotationGrantEdge, rungsFor } from "../../testUtils/TreeFixtures";
+import { createFake, createMock, hasNoCalls, hasOneCall, hasOneCallWithArguments, mock } from "../../testUtils/TestUtils";
+import { acceptedCommit, buildTree, rotationGrantEdge, rungsFor } from "../../testUtils/TreeFixtures";
 import * as types from "../../../types";
 import * as db from "../../../db/Model";
 import { DateUtils } from "../../../utils/DateUtils";
+import { DbDuplicateError } from "../../../error/DbDuplicateError";
 
 /**
  * These tests are about *what gets written*, not what is returned: a removal must be a small `$set` plus
@@ -68,23 +70,24 @@ function group(overrides: Partial<db.group.Group> = {}): db.group.Group {
         publicMetaVersion: 7 as types.group.GroupVersion,
         privateMetaVersion: 11 as types.group.GroupVersion,
         rosterVersion: 5,
-        policy: {},
+        policy: CommitStatement.DEFAULT_RULES,
         keyVersion: EPOCH,
-        keyHistory: [],
         eraFloor: 1,
+        treeCommitSeq: 3,
         numLeaves: tree.numLeaves,
         leafAssignment: tree.leafAssignment,
         ...overrides,
     };
 }
 
-function createRepository(options: {casMiss?: boolean} = {}) {
+/** `rereads`: what each read of the document by id returns, in order. */
+function createRepository(options: {casMiss?: boolean, rereads?: db.group.Group[], deleted?: boolean} = {}) {
     const updates: CapturedUpdate[] = [];
     const replacements: unknown[] = [];
     const inserted: db.group.Group[] = [];
     const collection = createFake<mongodb.Collection>({
-        updateOne: (async (filter: Record<string, unknown>, update: {$set: Record<string, unknown>}) => {
-            updates.push({filter, set: update.$set});
+        updateOne: (async (filter: Record<string, unknown>, update: {$set: Record<string, unknown>, $inc?: Record<string, number>}) => {
+            updates.push({filter, set: update.$set ?? update.$inc});
             return {matchedCount: options.casMiss ? 0 : 1};
         }) as never,
         // Nothing here may call it: a removal is a `$set`, never a whole-document replace.
@@ -101,20 +104,35 @@ function createRepository(options: {casMiss?: boolean} = {}) {
             inserted.push(value);
         }) as never,
         delete: (async () => {}) as never,
+        get: (async () => options.rereads?.shift() ?? null) as never,
     });
     const state = createMock<GroupStateRepository>({});
     mock(state, "insertHistoryEntry", async () => {});
     mock(state, "writePublicMetaEntry", async () => {});
     mock(state, "writePrivateMetaEntry", async () => {});
     mock(state, "writeTree", async () => {});
-    mock(state, "applyRemovalTransition", async () => {});
-    mock(state, "applyAdditionTransition", async () => {});
+    mock(state, "applyCommit", async () => {});
     mock(state, "insertRungs", async () => {});
     mock(state, "deleteRungsTargetingBelow", async () => {});
     mock(state, "deleteState", async () => {});
     mock(state, "replaceGrantEdge", async () => {});
+    mock(state, "insertTreeCommit", async () => {});
+    mock(state, "writeEpochKey", async () => {});
+    mock(state, "deleteEpochKeysBelow", async () => {});
+    mock(state, "markDeleted", async () => {});
+    mock(state, "wasDeleted", async () => options.deleted ?? false);
     const repository = new GroupRepository(objectRepository, state);
     return {repository, state, updates, replacements, inserted};
+}
+
+/** A statement as the repository sees it: already checked by the service, stored as it is. */
+function statement(seq: number, op: types.cloud.GroupTreeCommitOp = "remove"): types.cloud.GroupTreeCommitStatement {
+    return {
+        seq, prevDigest: "", op, groupId: groupId, treeVersion: 2, date: 0, keyVersion: EPOCH + 1, groupPubKey: nextGroupPubKey, rosterVersion: 6,
+        rosterHash: "00".repeat(32), treeHash: "00".repeat(32), committer: janek,
+        committerPubKey: "pub" as types.cloud.UserPubKey, committerSeat: 0, path: [],
+        added: [], removed: [], signature: "sig" as types.core.EccSignature,
+    };
 }
 
 function removal(oldGroup: db.group.Group) {
@@ -125,7 +143,8 @@ function removal(oldGroup: db.group.Group) {
         newGroupPubKey: nextGroupPubKey,
         keyId: newKeyId,
         data: data,
-        transition: removalTransition(buildTree(SEATING, EPOCH), 2, EPOCH),
+        commit: acceptedCommit(buildTree(SEATING, EPOCH), EPOCH, {kind: "remove", committer: "janek", removed: ["bob"]}).commit,
+        statement: statement(4),
         rungs: [{atKeyVersion: EPOCH + 1, targetKeyVersion: EPOCH, data: "rung" as types.core.UserKeyData}],
     };
 }
@@ -157,8 +176,8 @@ it("a removal updates the fields that changed instead of replacing the document"
     // `rosterVersion` and neither metadata counter: a removal moves the roster plane, and the metadata planes
     // are not its business. No `data` either — the entry carries it, the document does not keep a copy.
     assert.deepStrictEqual(written, [
-        "groupPubKey", "keyHistory", "keyId", "keyVersion",
-        "lastModificationDate", "lastModifier", "leafAssignment", "managers", "rosterVersion", "users",
+        "groupPubKey", "keyId", "keyVersion",
+        "lastModificationDate", "lastModifier", "leafAssignment", "managers", "rosterVersion", "treeCommitSeq", "users",
     ]);
 });
 
@@ -168,8 +187,9 @@ it("a removal keeps the compare-and-swap on both counters it was computed agains
     // `data` commits the version it lands at, which would then be a version no reader can verify.
     const {repository, updates} = createRepository();
     await repository.removeMembersWithTransition(removal(group()));
-    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5});
+    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5, treeCommitSeq: 3});
     assert.strictEqual(updates[0].set.keyVersion, EPOCH + 1);
+    assert.strictEqual(updates[0].set.treeCommitSeq, 4, "the statement chain moves in the same write");
 });
 
 it("a lost race writes nothing at all, in the document or beside it", async () => {
@@ -178,20 +198,56 @@ it("a lost race writes nothing at all, in the document or beside it", async () =
     const result = await repository.removeMembersWithTransition(removal(group()));
     assert.strictEqual(result, null);
     hasNoCalls(state.insertHistoryEntry);
-    hasNoCalls(state.applyRemovalTransition);
+    hasNoCalls(state.applyCommit);
     hasNoCalls(state.insertRungs);
+    hasNoCalls(state.writeEpochKey);
 });
 
 it("only the transition is written, never a whole tree", async () => {
     const {repository, state} = createRepository();
     const params = removal(group());
     await repository.removeMembersWithTransition(params);
-    hasOneCall(state.applyRemovalTransition);
+    hasOneCall(state.applyCommit);
     hasNoCalls(state.writeTree);
-    const call = (state.applyRemovalTransition as unknown as {mock: {calls: unknown[][]}}).mock.calls[0];
+    const call = state.applyCommit.mock.calls[0];
     assert.strictEqual(call[0], groupId);
-    assert.strictEqual(call[1], params.transition);
-    assert.deepStrictEqual(call[2], [bob]);
+    assert.strictEqual(call[1], params.oldGroup, "applied against the geometry it was checked against");
+    assert.strictEqual(call[2], params.commit);
+});
+
+it("a removal abandoning history closes the era at the new epoch, in the same write", async () => {
+    // Nobody could recover the old grant key, so nothing points down to it any more: what a history cut drops goes
+    // under the removal's own compare-and-swap.
+    const {repository, state, updates} = createRepository();
+    await repository.removeMembersWithTransition({...removal(group()), rungs: [], abandonHistory: true});
+    assert.strictEqual(updates.length, 1);
+    assert.strictEqual(updates[0].set.eraFloor, EPOCH + 1);
+    const calls = state.deleteRungsTargetingBelow.mock.calls;
+    assert.deepStrictEqual(calls.map(call => [...call]), [[groupId, EPOCH + 1]]);
+    const keyCalls = state.deleteEpochKeysBelow.mock.calls;
+    assert.deepStrictEqual(keyCalls.map(call => [...call]), [[groupId, EPOCH + 1]], "every epoch row below the new one goes, the one just left included");
+});
+
+it("a new epoch's key material is a row of its own, never an array on the document", async () => {
+    // Two arrays growing by one entry per rotation took the document to Mongo's 16 MB ceiling, after which every
+    // CAS on it failed and the group was stuck for good.
+    const groupKey = {keyId: newKeyId, data: "self" as types.core.UserKeyData, groupEpoch: EPOCH + 1};
+    for (const write of ["remove", "rotate"] as const) {
+        const {repository, state, updates} = createRepository();
+        if (write === "remove") {
+            await repository.removeMembersWithTransition({...removal(group()), groupKey});
+        }
+        else {
+            await repository.generateNewGroupKey({
+                oldGroup: group(), modifier: janek, newGroupPubKey: nextGroupPubKey, data: data, keyId: newKeyId,
+                grantEdge: rotationGrantEdge(buildTree(SEATING, EPOCH), EPOCH + 1), statement: {seq: 4} as types.cloud.GroupTreeCommitStatement,
+                rungs: [], groupKey,
+            });
+        }
+        assert(!("keyHistory" in updates[0].set) && !("groupKeys" in updates[0].set), write);
+        const calls = state.writeEpochKey.mock.calls;
+        assert.deepStrictEqual(calls.map(call => [...call]), [[groupId, EPOCH + 1, nextGroupPubKey, groupKey]], write);
+    }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -222,9 +278,11 @@ it("an addition advances the roster version without advancing the epoch", async 
     const oldGroup = group();
     const result = await repository.addMembersWithTransition({
         oldGroup: oldGroup,
-        transition: additionTransition(buildTree(SEATING, EPOCH), "dave" as types.cloud.UserId, 4, EPOCH),
+        commit: acceptedCommit(buildTree(SEATING, EPOCH), EPOCH, {kind: "add", committer: "janek", members: ["dave"], positions: [4]}).commit,
+        statement: statement(4, "add"),
         modifier: janek,
-        addedMembers: [{userId: "dave" as types.cloud.UserId, role: "user"}],
+        newUsers: ["dave" as types.cloud.UserId],
+        newManagers: [],
         keyId: keyId,
         data: data,
     });
@@ -234,6 +292,20 @@ it("an addition advances the roster version without advancing the epoch", async 
     assert.strictEqual(result?.keyVersion, EPOCH);
     assert.strictEqual("keyVersion" in updates[0].set, false);
     assert.strictEqual(historyEntry(state).version, 6);
+});
+
+it("a one-leaf self-update advances treeCommitSeq and leaves the epoch alone", async () => {
+    // A sole member renewing its leaf after an identity key change: one statement, no epoch, no roster move.
+    const {repository, state, updates} = createRepository();
+    const tree = buildTree(["janek"], EPOCH);
+    const oldGroup = group({users: [], numLeaves: tree.numLeaves, leafAssignment: tree.leafAssignment});
+    const commit = acceptedCommit(tree, EPOCH, {kind: "selfUpdate", committer: "janek"}).commit;
+    assert.strictEqual(await repository.selfUpdateWithTransition(oldGroup, commit, statement(4, "selfUpdate")), true);
+    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5, treeCommitSeq: 3});
+    assert.strictEqual(updates[0].set.treeCommitSeq, 4);
+    assert.strictEqual("keyVersion" in updates[0].set, false, "a self-update is not a rotation");
+    assert.strictEqual("rosterVersion" in updates[0].set, false);
+    hasOneCall(state.applyCommit);
 });
 
 it("a public-metadata update writes its own counter and nothing else", async () => {
@@ -294,14 +366,15 @@ it("a metadata update that loses the CAS reports it instead of writing", async (
 it("a group with a metadata plane missing is an internal invariant, not a client error", async () => {
     // `createGroup` writes the document and both entries in one transaction, so only a leftover from an older
     // build can be missing one. Nothing the caller sends changes the answer — same treatment as the missing
-    // roster counter. Not `GROUP_META_UNREACHABLE`: that one means "a cut would strand the entry, rewrite the
-    // plane first", which is a remedy, and there is none here. Both planes, because either can be the one gone.
+    // roster counter. Both planes, because either can be the one gone.
     for (const missing of ["getPublicMetaHead", "getPrivateMetaHead"] as const) {
         const {repository, state} = createRepository();
         mock(state, "getTree", async () => ({nodes: [], edges: []}) as never);
         mock(state, "getHistory", async () => [] as never);
+        mock(state, "getEpochKeysAt", async () => [] as never);
         mock(state, "getPublicMetaHead", async () => ({}) as never);
         mock(state, "getPrivateMetaHead", async () => ({}) as never);
+        mock(state, "getTreeCommitsAt", async () => [] as never);
         mock(state, missing, async () => null as never);
         await assert.rejects(
             () => repository.getFullState(group()),
@@ -311,99 +384,115 @@ it("a group with a metadata plane missing is an internal invariant, not a client
     }
 });
 
-it("a policy update sets the policy, moves no counter and appends no entry", async () => {
-    // Appending to a plane would move a counter the client's envelope pins, and moving one without writing the
-    // entry that commits it would leave the group unreadable. So: neither.
+/** A repository whose state reads succeed, the latest statement being the one at the seq it is asked for. */
+function fullStateRepository(rereads: db.group.Group[]) {
+    const {repository, state} = createRepository({rereads});
+    mock(state, "getTree", async () => ({nodes: [], edges: []}) as never);
+    mock(state, "getHistory", async () => [] as never);
+    mock(state, "getEpochKeysAt", async () => [] as never);
+    mock(state, "getPublicMetaHead", async () => ({}) as never);
+    mock(state, "getPrivateMetaHead", async () => ({}) as never);
+    mock(state, "getTreeCommitsAt", (async (_id: types.group.GroupId, seqs: number[]) => seqs.map(seq => statement(seq))) as never);
+    return {repository, state};
+}
+
+it("a group read while no commit lands is read once more, to confirm it", async () => {
+    const {repository, state} = fullStateRepository([group()]);
+    const {group: read, state: full} = await repository.getFullState(group());
+    assert.strictEqual(read.treeCommitSeq, 3);
+    assert.strictEqual(full.treeCommit?.seq, 3);
+    hasOneCall(state.getTree);
+});
+
+it("SECURITY: a commit landing during a read restarts it, so new nodes never pair with an older statement", async () => {
+    const {repository, state} = fullStateRepository([group({treeCommitSeq: 4}), group({treeCommitSeq: 4})]);
+    const {group: read, state: full} = await repository.getFullState(group());
+    assert.strictEqual(read.treeCommitSeq, 4, "the document the state was read against");
+    assert.strictEqual(full.treeCommit?.seq, 4);
+    const asked = state.getTreeCommitsAt.mock.calls.map(call => call[1]);
+    assert.deepStrictEqual(asked, [[3], [4]]);
+});
+
+it("a group that keeps moving is refused after a bounded number of reads", async () => {
+    const {repository, state} = fullStateRepository([4, 5, 6, 7].map(seq => group({treeCommitSeq: seq})));
+    await assert.rejects(
+        () => repository.getFullState(group()),
+        (err: unknown) => err instanceof AppException && err.getCode() === API_ERROR_CODES.INTERNAL_ERROR.code,
+    );
+    assert.strictEqual((state.getTree as unknown as {mock: {calls: unknown[]}}).mock.calls.length, GroupRepository.FULL_STATE_ATTEMPTS);
+});
+
+it("groupGet serves only the current epoch and the ones the metadata heads sit at, in one indexed read", async () => {
+    // Any other epoch only opens an old envelope, and comes from groupGetEpochKeys by keyId or grant key.
+    const current = group({keyVersion: 2000});
+    const {repository, state} = fullStateRepository([current]);
+    mock(state, "getEpochKeysAt", (async (_id: types.group.GroupId, keyVersions: number[]) =>
+        [...keyVersions].sort((a, b) => a - b).map(keyVersion => ({keyVersion}) as db.group.GroupEpochKey)) as never);
+    mock(state, "getPublicMetaHead", async () => ({keyVersion: 3}) as never);
+    mock(state, "getPrivateMetaHead", async () => ({keyVersion: 1500}) as never);
+    const {state: full} = await repository.getFullState(current);
+    assert.deepStrictEqual(full.epochKeys.map(row => row.keyVersion), [3, 1500, 2000]);
+    hasOneCall(state.getEpochKeysAt);
+    
+    // Both heads at the current epoch: one row, asked for once.
+    const fresh = fullStateRepository([group({keyVersion: 7})]);
+    mock(fresh.state, "getEpochKeysAt", (async () => []) as never);
+    mock(fresh.state, "getPublicMetaHead", async () => ({keyVersion: 7}) as never);
+    mock(fresh.state, "getPrivateMetaHead", async () => ({keyVersion: 7}) as never);
+    await fresh.repository.getFullState(group({keyVersion: 7}));
+    assert.deepStrictEqual(fresh.state.getEpochKeysAt.mock.calls[0][1], [7]);
+});
+
+it("rules and roles are bridge state: they move no counter, write no statement and no entry", async () => {
+    // A rule or a role grants no key, so nothing signed or versioned moves; the caller's transaction is what keeps
+    // a concurrent commit from writing over them.
     const {repository, state, updates, replacements} = createRepository();
-    const result = await repository.updatePolicy(group(), janek, {get: "all"} as types.cloud.ContainerPolicy);
-    assert.ok(result);
+    const rules = {...CommitStatement.DEFAULT_RULES, addMembers: "members"} as const;
+    const ruled = await repository.setBridgeState(group(), {policy: rules}, janek);
+    assert.deepStrictEqual(ruled.policy, rules);
+    const roled = await repository.setBridgeState(group(), {users: [janek], managers: []}, undefined);
+    assert.deepStrictEqual([roled.users, roled.managers], [[janek], []]);
     assert.strictEqual(replacements.length, 0);
-    assert.deepStrictEqual(Object.keys(updates[0].set).sort(), [
-        "lastModificationDate", "lastModifier", "policy",
+    assert.deepStrictEqual(updates.map(u => Object.keys(u.set).sort()), [
+        ["lastModificationDate", "lastModifier", "policy"],
+        // No modifier: the application's backend is no user of the context.
+        ["lastModificationDate", "managers", "users"],
     ]);
-    // No CAS: the policy is outside the signed envelope, so there is no version a client could send.
-    assert.deepStrictEqual(updates[0].filter, {_id: groupId});
-    assert.strictEqual(result.publicMetaVersion, 7);
-    assert.strictEqual(result.privateMetaVersion, 11);
+    assert.deepStrictEqual(updates.map(u => u.filter), [{_id: groupId}, {_id: groupId}]);
+    for (const result of [ruled, roled]) {
+        assert.deepStrictEqual([result.keyVersion, result.rosterVersion, result.treeCommitSeq, result.publicMetaVersion, result.privateMetaVersion],
+            [EPOCH, 5, 3, 7, 11]);
+    }
+    hasNoCalls(state.insertTreeCommit);
+    hasNoCalls(state.insertHistoryEntry);
     hasNoCalls(state.writePublicMetaEntry);
     hasNoCalls(state.writePrivateMetaEntry);
-    hasNoCalls(state.insertHistoryEntry);
-});
-
-it("a policy update on a group that has gone away reports it", async () => {
-    const {repository} = createRepository({casMiss: true});
-    const result = await repository.updatePolicy(group(), janek, {} as types.cloud.ContainerPolicy);
-    assert.strictEqual(result, null, "the caller turns this into GROUP_DOES_NOT_EXIST");
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// pruning and cutting an era
+// abandoning history
 // ─────────────────────────────────────────────────────────────────────────────
 
-it("pruning the archive is a range delete and leaves the document's key material alone", async () => {
+it("SECURITY: abandoning history leaves every statement in place", async () => {
+    // The grant-key reuse check reads the statements for every key the group ever had; if this took statements
+    // with it, the keys below the floor would be forgotten again.
+    const deletes = (state: ReturnType<typeof createRepository>["state"]) => (Object.keys(state) as (keyof typeof state)[])
+        .filter(name => /^delete|^markDeleted$/.test(name) && state[name].mock.calls.length > 0).sort();
+    const abandoned = createRepository();
+    await abandoned.repository.removeMembersWithTransition({...removal(group()), rungs: [], abandonHistory: true});
+    assert.deepStrictEqual(deletes(abandoned.state), ["deleteEpochKeysBelow", "deleteRungsTargetingBelow"]);
+    hasNoCalls(abandoned.state.deleteState);
+});
+
+it("a plain rotation moves no floor and deletes nothing", async () => {
     const {repository, state, updates} = createRepository();
-    const result = await repository.pruneArchive(group({archivePrunedBelow: 2}), 4);
-    assert.deepStrictEqual(Object.keys(updates[0].set).sort(), ["archivePrunedBelow", "lastModificationDate"]);
-    assert.strictEqual(result?.archivePrunedBelow, 4);
-    hasOneCall(state.deleteRungsTargetingBelow);
-    const call = (state.deleteRungsTargetingBelow as unknown as {mock: {calls: unknown[][]}}).mock.calls[0];
-    assert.deepStrictEqual([...call], [groupId, 4]);
-});
-
-it("pruning never lowers the watermark it already recorded", async () => {
-    const {repository, updates} = createRepository();
-    await repository.pruneArchive(group({archivePrunedBelow: 9}), 4);
-    assert.strictEqual(updates[0].set.archivePrunedBelow, 9);
-});
-
-it("pruning the archive keeps the epoch registry, because an old key held locally still has to verify", async () => {
-    const keyHistory: types.cloud.GroupPubKeyAtEpoch[] = [1, 2, 3].map(keyVersion => ({
-        keyVersion: keyVersion,
-        groupPubKey: `pub-${keyVersion}` as unknown as types.cloud.GroupPubKey,
-    }));
-    const {repository, updates} = createRepository();
-    await repository.pruneArchive(group({keyHistory}), 3);
-    assert.strictEqual("keyHistory" in updates[0].set, false);
-});
-
-it("cutting an era drops the key material for the epochs it closes", async () => {
-    // Below the floor there is nothing left to do with either field: the registry entry has no rung to verify
-    // against, and the ciphertext is addressed to a grant key nobody can climb to.
-    const groupKeys: types.cloud.GroupKeysEntry[] = [
-        {group: groupId, keys: [
-            {keyId: keyId, data: "old" as types.core.UserKeyData, groupEpoch: 2},
-            {keyId: newKeyId, data: "current" as types.core.UserKeyData, groupEpoch: 5},
-        ]},
-    ];
-    const keyHistory: types.cloud.GroupPubKeyAtEpoch[] = [1, 2, 3, 5].map(keyVersion => ({
-        keyVersion: keyVersion,
-        groupPubKey: `pub-${keyVersion}` as unknown as types.cloud.GroupPubKey,
-    }));
-    const {repository, state, updates} = createRepository();
-    await repository.cutEra(group({groupKeys, keyHistory}), 4);
-    assert.deepStrictEqual(Object.keys(updates[0].set).sort(), ["eraFloor", "groupKeys", "keyHistory", "lastModificationDate"]);
-    assert.deepStrictEqual(
-        (updates[0].set.keyHistory as types.cloud.GroupPubKeyAtEpoch[]).map(e => e.keyVersion), [5],
-        "only epochs at or above the floor survive",
-    );
-    const survivingGroupKeys = updates[0].set.groupKeys as types.cloud.GroupKeysEntry[];
-    assert.deepStrictEqual(survivingGroupKeys[0].keys.map(k => k.groupEpoch), [5]);
-    hasOneCall(state.deleteRungsTargetingBelow);
-});
-
-it("pruning the archive still touches no key material", async () => {
-    // The other direction, and deliberately so: pruning is housekeeping, and a member holding an old epoch key
-    // locally has to keep being able to verify it and open what it wraps.
-    const groupKeys: types.cloud.GroupKeysEntry[] = [
-        {group: groupId, keys: [{keyId: keyId, data: "old" as types.core.UserKeyData, groupEpoch: 2}]},
-    ];
-    const keyHistory: types.cloud.GroupPubKeyAtEpoch[] = [1, 2, 3].map(keyVersion => ({
-        keyVersion: keyVersion,
-        groupPubKey: `pub-${keyVersion}` as unknown as types.cloud.GroupPubKey,
-    }));
-    const {repository, updates} = createRepository();
-    await repository.pruneArchive(group({groupKeys, keyHistory}), 4);
-    assert.deepStrictEqual(Object.keys(updates[0].set).sort(), ["archivePrunedBelow", "lastModificationDate"]);
+    await repository.generateNewGroupKey({
+        oldGroup: group(), modifier: janek, newGroupPubKey: nextGroupPubKey, data: data, keyId: newKeyId,
+        grantEdge: rotationGrantEdge(buildTree(SEATING, EPOCH), EPOCH + 1), statement: statement(4, "rotate"), rungs: rungsFor(EPOCH + 1, 1),
+    });
+    assert.strictEqual("eraFloor" in updates[0].set, false);
+    hasNoCalls(state.deleteRungsTargetingBelow);
+    hasNoCalls(state.deleteEpochKeysBelow);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -413,7 +502,7 @@ it("pruning the archive still touches no key material", async () => {
 it("a new tree-backed group keeps its seating and writes the rest beside the document", async () => {
     const {repository, state, inserted} = createRepository();
     const tree = buildTree(SEATING, 1);
-    const created = await repository.createGroup(contextId, null, undefined, groupPubKey, janek, [janek], [alice, bob, carol], data, data, data, keyId, {}, tree);
+    const created = await repository.createGroup(contextId, "res" as types.core.ClientResourceId, undefined, groupPubKey, janek, [janek], [alice, bob, carol], data, data, data, keyId, CommitStatement.DEFAULT_RULES, tree, statement(1, "create"));
     assert.strictEqual(created.publicMetaVersion, 1);
     assert.strictEqual(created.privateMetaVersion, 1);
     assert.strictEqual(created.rosterVersion, 1, "all three planes start at 1 and diverge from there");
@@ -421,6 +510,7 @@ it("a new tree-backed group keeps its seating and writes the rest beside the doc
     assert.strictEqual("version" in inserted[0], false);
     assert.strictEqual(created.keyVersion, 1);
     assert.strictEqual(created.eraFloor, 1);
+    assert.strictEqual(created.id, CommitStatement.groupId(contextId, "res" as types.core.ClientResourceId), "SECURITY: the id is derived from what the genesis statement signs");
     assert.strictEqual(inserted[0].numLeaves, tree.numLeaves);
     assert.deepStrictEqual(inserted[0].leafAssignment, tree.leafAssignment);
     // Neither the nodes nor the edges nor the genesis entry are part of the document.
@@ -434,13 +524,27 @@ it("a new tree-backed group keeps its seating and writes the rest beside the doc
     assert.strictEqual(publicMetaEntry(state).keyVersion, 1);
     assert.strictEqual(privateMetaEntry(state).version, 1);
     assert.strictEqual(privateMetaEntry(state).keyVersion, 1);
+    // Epoch 1 gets its row like every later epoch, so `keyHistory` has its grant key once the group rotates.
+    const epochRows = state.writeEpochKey.mock.calls.map(call => [...call]);
+    assert.deepStrictEqual(epochRows, [[created.id, 1, groupPubKey, undefined]]);
+    assert.strictEqual("groupKeys" in inserted[0], false);
 });
 
 it("deleting a group takes its state with it", async () => {
     // Keyed by groupId, so leaving them behind leaks the group's shape and never reclaims the space.
     const {repository, state} = createRepository();
-    await repository.deleteGroup(groupId);
+    await repository.deleteGroup({id: groupId, contextId});
     hasOneCall(state.deleteState);
+    hasOneCall(state.markDeleted);
+    assert.deepStrictEqual([...state.markDeleted.mock.calls[0]], [groupId, contextId], "the tombstone is filed under the group's context");
+});
+
+it("SECURITY: a deleted group's id cannot be created again", async () => {
+    // Ids derive from (contextId, resourceId): a new group under a deleted one's id would pass for it.
+    const {repository, inserted} = createRepository({deleted: true});
+    await assert.rejects(() => repository.createGroup(contextId, "res" as types.core.ClientResourceId, undefined, groupPubKey, janek, [janek], [alice, bob, carol],
+        data, data, data, keyId, CommitStatement.DEFAULT_RULES, buildTree(SEATING, 1), statement(1, "create")), DbDuplicateError);
+    assert.deepStrictEqual(inserted, []);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -458,15 +562,42 @@ it("a rotation advances the epoch and writes exactly one edge", async () => {
         data: data,
         keyId: newKeyId,
         grantEdge: rotationGrantEdge(tree, EPOCH + 1),
+        statement: statement(4, "rotate"),
         rungs: rungsFor(EPOCH + 1, 1),
     });
     assert.strictEqual(result?.keyVersion, EPOCH + 1);
-    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5});
+    assert.deepStrictEqual(updates[0].filter, {_id: groupId, keyVersion: EPOCH, rosterVersion: 5, treeCommitSeq: 3});
+    assert.strictEqual(updates[0].set.treeCommitSeq, 4, "a rotation is a step of the statement chain too");
+    hasOneCall(state.insertTreeCommit);
     assert.strictEqual("numLeaves" in updates[0].set, false, "a rotation does not touch the geometry");
     assert.strictEqual("users" in updates[0].set, false, "nor the roster");
     hasOneCall(state.replaceGrantEdge);
     hasOneCall(state.insertRungs);
     hasNoCalls(state.writeTree);
+});
+
+it("commit rungs are stored with the committer as author", async () => {
+    // The author of a stored rung is the bridge's word, never a field the client sent: whoever made the commit.
+    const {repository, state} = createRepository();
+    const removed = removal(group());
+    await repository.removeMembersWithTransition(removed);
+    hasOneCallWithArguments(state.insertRungs, [groupId, janek, removed.rungs]);
+    const rotation = createRepository();
+    const rungs = rungsFor(EPOCH + 1, 1);
+    await rotation.repository.generateNewGroupKey({
+        oldGroup: group(), modifier: janek, newGroupPubKey: nextGroupPubKey, data: data, keyId: newKeyId,
+        grantEdge: rotationGrantEdge(buildTree(SEATING, EPOCH), EPOCH + 1), statement: statement(4, "rotate"), rungs,
+    });
+    hasOneCallWithArguments(rotation.state.insertRungs, [groupId, janek, rungs]);
+});
+
+it("a repair serialises on the group document, conditioned on the floors it was validated against", async () => {
+    // Every floor change writes this document too, so inside a transaction a racing one is a write conflict.
+    const {repository, updates} = createRepository();
+    assert.strictEqual(await repository.touchLadder(group({eraFloor: 3})), true);
+    assert.deepStrictEqual(updates[0].filter, {_id: groupId, eraFloor: 3});
+    // A floor that moved: nothing written, reported to the caller.
+    assert.strictEqual(await createRepository({casMiss: true}).repository.touchLadder(group()), false);
 });
 
 it("a rotation that loses the race writes nothing beside the document either", async () => {
@@ -479,6 +610,7 @@ it("a rotation that loses the race writes nothing beside the document either", a
         data: data,
         keyId: newKeyId,
         grantEdge: rotationGrantEdge(tree, EPOCH + 1),
+        statement: statement(4, "rotate"),
         rungs: rungsFor(EPOCH + 1, 1),
     });
     assert.strictEqual(result, null);
@@ -610,12 +742,27 @@ function createEpochRepository(groups: db.group.Group[]) {
     return {repository, projections};
 }
 
-it("getKeyVersions reads three fields, not the documents", async () => {
+it("getKeyVersions reads four fields (getKeyHeads'), not the documents", async () => {
     const {repository, projections} = createEpochRepository(TWO_GROUPS);
     const epochs = await repository.getKeyVersions(contextId, [engineeringId, legalId]);
     assert.deepStrictEqual(epochs.get(engineeringId), EPOCH);
     assert.deepStrictEqual(epochs.get(legalId), EPOCH);
-    assert.deepStrictEqual(projections, [{contextId: 1, keyVersion: 1}], "`_id` comes along on its own");
+    assert.deepStrictEqual(projections, [{contextId: 1, keyVersion: 1, groupPubKey: 1}], "`_id` comes along on its own");
+});
+
+it("getGroupsOfUser reads only the ids: it runs on every container call, and a document carries every roster", async () => {
+    const props: string[][] = [];
+    const chain = {
+        props: (...fields: string[]) => {
+            props.push(fields);
+            return chain;
+        },
+        array: async () => [{id: engineeringId}],
+    };
+    const objectRepository = createFake<MongoObjectRepository<types.group.GroupId, db.group.Group>>({query: (() => chain) as never});
+    const repository = new GroupRepository(objectRepository, createMock<GroupStateRepository>({}));
+    assert.deepStrictEqual(await repository.getGroupsOfUser(contextId, alice), [{id: engineeringId}]);
+    assert.deepStrictEqual(props, [["id"]]);
 });
 
 it("getKeyVersions asks about each group once and about none when there are none", async () => {
@@ -671,10 +818,87 @@ it("getPage turns an id query into an `_id` match between the context filter and
     const {repository, pipelines} = createPageRepository();
     await repository.getPage(contextId, {...LIST_PARAMS, query: {"#id": {$in: [engineeringId, legalId]}}}, "createDate");
     const [contextStage, queryStage, projectStage] = pipelines[0];
+    // A query that names only the group document's own fields is served without the metadata join: three stages,
+    // as before the plane became reachable.
     assert.strictEqual(pipelines[0].length, 3);
     assert.deepStrictEqual(contextStage, {$match: {contextId: contextId}}, "the context filter runs first, so a foreign id cannot be reached");
     assert.deepStrictEqual(queryStage, {$match: {$and: [{_id: {$in: [engineeringId, legalId]}}]}}, "`#id` addresses `_id`");
     assert.ok("$project" in projectStage, "and the query sees whole documents, not the summary");
+});
+
+it("getPage joins the metadata entry once a query names one of its fields beside a '#' one", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {$or: [{"#id": engineeringId}, {name: "Team"}]}}, "createDate");
+    assert.strictEqual(pipelines[0].length, 6, "one field past the document is enough to need the join");
+    assert.deepStrictEqual(pipelines[0][3], {$match: {$or: [
+        {$and: [{_id: engineeringId}]},
+        {$and: [{"publicMetaEntry.publicMetaObject.name": "Team"}]},
+    ]}}, "and both halves are addressed as they were");
+});
+
+it("getPage leaves the join out of a '$nor' that names the group document's own fields only", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {$nor: [{"#id": engineeringId}, {"#creator": janek}]}}, "createDate");
+    assert.strictEqual(pipelines[0].length, 3, "nesting does not make a '#'-only query pay for the join");
+    assert.deepStrictEqual(pipelines[0][1], {$match: {$nor: [
+        {$and: [{_id: engineeringId}]},
+        {$and: [{creator: janek}]},
+    ]}});
+});
+
+/**
+ * A group whose entry the join did not bring in has no queryable copy, and Mongo matches a missing path against
+ * `null`. Asking for a field that holds `null` must serve the groups that hold one, not every group without an
+ * entry — the same reading `{name: "Team"}` already has.
+ */
+it("getPage asks a null-valued public-meta query for a field that is there", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {name: null}}, "createDate");
+    assert.deepStrictEqual(pipelines[0][3], {$match: {$and: [
+        {"publicMetaEntry.publicMetaObject.name": {$eq: null, $exists: true}},
+    ]}});
+});
+
+/**
+ * A query on public metadata is matched against the group's current entry, which lives in its own collection.
+ *
+ * The join is what makes the plane reachable at all, and dropping it again is what keeps a filtered listing
+ * serving the same fields as an unfiltered one — neither can be seen from the result of a single query.
+ */
+it("getPage matches a public-meta query against the joined entry and leaves the join out of the page", async () => {
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, {...LIST_PARAMS, query: {name: "Team"}}, "createDate");
+    const [contextStage, lookupStage, unwindStage, queryStage, unsetStage, projectStage] = pipelines[0];
+    assert.strictEqual(pipelines[0].length, 6);
+    assert.deepStrictEqual(contextStage, {$match: {contextId: contextId}}, "the context filter still runs first");
+    assert.deepStrictEqual(lookupStage, {$lookup: {
+        from: "groupPublicMetaEntry",
+        localField: "_id",
+        foreignField: "groupId",
+        as: "publicMetaEntry",
+    }}, "one row per group, so the join brings in the entry in force");
+    assert.deepStrictEqual(unwindStage, {$unwind: {path: "$publicMetaEntry", preserveNullAndEmptyArrays: true}}, "a group without an entry still answers a '#' query");
+    assert.deepStrictEqual(queryStage, {$match: {$and: [{"publicMetaEntry.publicMetaObject.name": "Team"}]}}, "the query addresses the joined entry");
+    assert.deepStrictEqual(unsetStage, {$unset: "publicMetaEntry"}, "the join is dropped before the page is served");
+    assert.ok("$project" in projectStage, "and the projection is still last");
+});
+
+it("a page of 100 groups of 16k members projects to a few KB, nowhere near the 16 MB document limit", async () => {
+    // The summary is what the projection keeps, so its size is what a page document is made of. Rosters, seats and
+    // statements grow with the group; a page of them, at 16k members each, broke the 16 MB limit at ~30 groups.
+    const {repository, pipelines} = createPageRepository();
+    await repository.getPage(contextId, LIST_PARAMS, "createDate");
+    const projection = pipelines[0][pipelines[0].length - 1].$project as Record<string, 1>;
+    const members = Array.from({length: 16384}, (_, i) => `user-${String(i).padStart(14, "0")}` as types.cloud.UserId);
+    const {id, ...big} = group({users: members, managers: members.slice(0, 100), leafAssignment: members});
+    const stored: Record<string, unknown> = {_id: id, ...big};
+    const projected = Object.fromEntries(Object.keys(projection).filter(field => field in stored).map(field => [field, stored[field]]));
+    assert.ok(mongodb.BSON.calculateObjectSize(stored) > 500_000, "the stored group is big");
+    const pageSize = 100 * mongodb.BSON.calculateObjectSize({_id: id, ...projected});
+    assert.ok(pageSize < 100 * 1024, `a page of 100 summaries is ${pageSize} B`);
+    for (const growing of ["users", "managers", "leafAssignment", "treeCommitSeq"]) {
+        assert.ok(!(growing in projection), `the listing does not project '${growing}'`);
+    }
 });
 
 it("getPage refuses a query naming a field outside the whitelist", async () => {
@@ -685,4 +909,25 @@ it("getPage refuses a query naming a field outside the whitelist", async () => {
         () => repository.getPage(contextId, {...LIST_PARAMS, query: {"#groupKeys": {$exists: true}}}, "createDate"),
         (e: unknown) => AppException.is(e, "INVALID_PARAMS"),
     );
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// self-update
+// ─────────────────────────────────────────────────────────────────────────────
+
+it("a self-update moves no counter and writes no history, but still lands only on the state it was checked against", async () => {
+    const {repository, state, updates} = createRepository();
+    const oldGroup = group();
+    const {commit} = acceptedCommit(buildTree(SEATING, EPOCH), EPOCH, {kind: "selfUpdate", committer: "bob"});
+    assert.strictEqual(await repository.selfUpdateWithTransition(oldGroup, commit, statement(4, "selfUpdate")), true);
+    assert.deepStrictEqual(updates, [{filter: {_id: groupId, keyVersion: EPOCH, rosterVersion: 5, treeCommitSeq: 3}, set: {treeCommitSeq: 4}}]);
+    hasNoCalls(state.insertHistoryEntry);
+    hasOneCall(state.applyCommit);
+});
+
+it("a self-update that lost the race writes nothing", async () => {
+    const {repository, state} = createRepository({casMiss: true});
+    const {commit} = acceptedCommit(buildTree(SEATING, EPOCH), EPOCH, {kind: "selfUpdate", committer: "bob"});
+    assert.strictEqual(await repository.selfUpdateWithTransition(group(), commit, statement(4, "selfUpdate")), false);
+    hasNoCalls(state.applyCommit);
 });

@@ -10,18 +10,40 @@ limitations under the License.
 */
 
 import "q2-test";
+import * as assert from "assert";
 import * as types from "../../types";
 import * as contextApi from "../../api/main/context/ContextApiTypes";
 import { ContextApiValidator } from "../../api/main/context/ContextApiValidator";
 import { TypesValidator } from "../../api/TypesValidator";
 import { Utils } from "../../utils/Utils";
 import { ECUtils } from "../../utils/crypto/ECUtils";
-import { buildTree, rotationGrantEdge, rungsFor } from "../testUtils/TreeFixtures";
+import { Base58 } from "../../utils/crypto/Base58";
+import { buildTree, rotationGrantEdge, rungsFor, signStatement, userKeys } from "../testUtils/TreeFixtures";
+import * as fs from "fs";
+import * as path from "path";
+import { CommitStatement } from "../../service/cloud/keytree/CommitStatement";
+
+const RULE_FIELDS = CommitStatement.RULE_FIELDS;
 
 const groupPubKey = ECUtils.generateKeyPair().pub58 as unknown as types.cloud.GroupPubKey;
 const contextId = "MyContextId" as types.context.ContextId;
 const groupId = "MyGroupId" as types.group.GroupId;
 const keyId = "MyKeyId" as types.core.KeyId;
+const resourceId = "8b3f4c2e-1d5a-4e6b-9c7d-0a1b2c3d4e5f" as types.core.ClientResourceId;
+
+/** A well-shaped statement — the validator checks shape only; what it says is the service's to check. */
+function validStatement(op: types.cloud.GroupTreeCommitOp = "add"): types.cloud.GroupTreeCommitStatement {
+    return signStatement({
+        seq: 2, prevDigest: "12".repeat(32), op, groupId: groupId, treeVersion: 2, date: 1760000000000, keyVersion: 1, groupPubKey: groupPubKey, rosterVersion: 2,
+        rosterHash: "ab".repeat(32), treeHash: "cd".repeat(32), committer: "janek" as types.cloud.UserId,
+        committerPubKey: userKeys("janek").pub58, committerSeat: 0,
+        path: [{nodeIndex: 3, generation: 1, publicKey: groupPubKey as unknown as types.core.EccPubKey, subtreeHash: "ef".repeat(32)}],
+        added: ["nowy" as types.cloud.UserId], removed: [],
+    });
+}
+
+const RULES: types.cloud.GroupRules = {addMembers: "members", removeMembers: "managers", replaceMemberKeys: "managers", changeRoles: "nobody",
+    changeRules: "managers", changeVisibility: "managers", editPublicMeta: "managers", editPrivateMeta: "members"};
 
 function validator() {
     return new ContextApiValidator(new TypesValidator());
@@ -30,6 +52,7 @@ function validator() {
 function validGroupCreate(): contextApi.GroupCreateModel {
     return {
         contextId: contextId,
+        resourceId: resourceId,
         groupPubKey: groupPubKey,
         users: ["janek"] as types.cloud.UserId[],
         managers: ["janek"] as types.cloud.UserId[],
@@ -38,12 +61,69 @@ function validGroupCreate(): contextApi.GroupCreateModel {
         privateMeta: "somePrivateMeta" as types.group.GroupData,
         keyId: keyId,
         tree: buildTree(["janek"], 1),
+        commit: validStatement("create"),
+        policy: RULES,
     };
 }
 
 it("ContextApiValidator.groupCreate valid", () => {
     const result = Utils.try(() => validator().validate("groupCreate", validGroupCreate()));
     expect(result.success).toBe(true);
+});
+
+it("ContextApiValidator.groupCreate requires a resourceId, which the first statement names the group by", () => {
+    const model: Partial<contextApi.GroupCreateModel> = validGroupCreate();
+    delete model.resourceId;
+    const result = Utils.try(() => validator().validate("groupCreate", model));
+    expect(result.success).toBe(false);
+});
+
+it("groupCreate takes its rules beside the statement, or none", () => {
+    const create: Partial<contextApi.GroupCreateModel> = validGroupCreate();
+    delete create.policy;
+    expect(Utils.try(() => validator().validate("groupCreate", create)).success).toBe(true);
+    // The statement carries no rules: nothing of them is signed.
+    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), commit: {...validStatement("create"), policy: RULES}})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), commit: {...validStatement("create"), policyHash: "99".repeat(32)}})).success).toBe(false);
+});
+
+it("SECURITY: every rules object the shared vectors call invalid is refused", () => {
+    // Read from `src`, like the other shared fixtures: the build copies TypeScript only.
+    const {invalidRules} = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../..", "src/test/fixtures/keytree-vectors.json"), "utf8")) as {invalidRules: unknown[]};
+    assert.strictEqual(invalidRules.length, 10);
+    // A group is created with all eight; an update names a subset, so only a missing rule (or none) is fine there.
+    const partial = (policy: unknown) => typeof policy === "object" && policy !== null && Object.entries(policy).every(([field, who]) =>
+        (RULE_FIELDS as readonly string[]).includes(field) && ["managers", "members", "nobody"].includes(who as string));
+    for (const policy of invalidRules) {
+        assert.strictEqual(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success, false, JSON.stringify(policy));
+        assert.strictEqual(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success, partial(policy), JSON.stringify(policy));
+    }
+});
+
+it("SECURITY: group rules are closed: an unknown or out-of-range rule is refused; a missing one only at creation", () => {
+    const partial: Partial<types.cloud.GroupRules> = {...RULES};
+    delete partial.changeVisibility;
+    const bad: unknown[] = [
+        partial,
+        {...RULES, history: "shared"},
+        {...RULES, trimHistory: "managers"},
+        {...RULES, update: "manager"},
+        {...RULES, addMembers: "manager"},
+        {...RULES, removeMembers: "all"},
+        {...RULES, editPublicMeta: "managers,members"},
+        {...RULES, manage: "managers"},
+        {...RULES, changeRoles: null},
+        {},
+    ];
+    for (const policy of bad) {
+        expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), policy})).success).toBe(false);
+        // Partial and empty are an update's shape: whether it names any rule is the service's check.
+        if (policy !== partial && JSON.stringify(policy) !== "{}") {
+            expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy})).success).toBe(false);
+        }
+    }
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: RULES})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: {addMembers: "members"}})).success).toBe(true);
 });
 
 it("ContextApiValidator.groupCreate accepts the data a group of sixteen thousand needs", () => {
@@ -65,6 +145,47 @@ it("ContextApiValidator.groupCreate rejects invalid groupPubKey", () => {
     const model = {...validGroupCreate(), groupPubKey: "not-a-valid-ecc-key!!!" as types.cloud.GroupPubKey};
     const result = Utils.try(() => validator().validate("groupCreate", model));
     expect(result.success).toBe(false);
+});
+
+/** The same point spelled every way but compressed, plus a point off the curve; elliptic decodes them all. */
+function nonCanonicalSpellings(key: types.cloud.GroupPubKey): Record<string, types.cloud.GroupPubKey> {
+    const point = ECUtils.publicFromBase58DER(key as unknown as types.core.EccPubKey)!;
+    const uncompressed = Buffer.from(point.getPublic(false, "hex"), "hex");
+    const hybrid = Buffer.from(uncompressed);
+    hybrid[0] = 0x06 + uncompressed[64] % 2;
+    const offCurve = Buffer.from(uncompressed);
+    offCurve[64] = offCurve[64] % 2 === 0 ? offCurve[64] + 1 : offCurve[64] - 1;
+    const encode = (bytes: Buffer) => Base58.encodeWithChecksum(bytes) as unknown as types.cloud.GroupPubKey;
+    return {uncompressed: encode(uncompressed), hybrid: encode(hybrid), offCurve: encode(offCurve)};
+}
+
+it("SECURITY: a group public key in any encoding but the compressed one is refused", () => {
+    // Keys are compared as strings (the statement's key against the model's): the same key re-encoded
+    // would pass for a new one everywhere.
+    const tree = buildTree(["janek"], 1);
+    const calls: [string, (key: types.cloud.GroupPubKey) => unknown][] = [
+        ["groupCreate", key => ({...validGroupCreate(), groupPubKey: key, commit: {...validStatement("create"), groupPubKey: key}})],
+        ["groupGenerateNewKey", key => ({
+            id: groupId, groupPubKey: key, data: "someData", keyId: keyId, grantEdge: rotationGrantEdge(tree, 2),
+            commit: {...validStatement("rotate"), groupPubKey: key}, rungs: rungsFor(2, 1), expectedKeyVersion: 1, expectedRosterVersion: 1,
+        })],
+        ["groupRemoveMembers", key => ({
+            id: groupId, userIds: ["ola"], groupPubKey: key, keyId: keyId, data: "someData", transition: validRemovalTransition(),
+            commit: {...validStatement("remove"), groupPubKey: key}, rungs: [{atKeyVersion: 2, targetKeyVersion: 1, data: "rung"}],
+            expectedKeyVersion: 1, expectedRosterVersion: 1,
+        })],
+    ];
+    for (const [method, model] of calls) {
+        expect(Utils.try(() => validator().validate(method, model(groupPubKey))).success).toBe(true);
+        // The models differ from the accepted one in the key alone, so the key is what is refused.
+        for (const key of Object.values(nonCanonicalSpellings(groupPubKey))) {
+            expect(Utils.try(() => validator().validate(method, model(key))).success).toBe(false);
+        }
+        // The statement's own key is checked too, not only the model's.
+        const statementOnly = model(groupPubKey) as {commit: types.cloud.GroupTreeCommitStatement};
+        statementOnly.commit = {...statementOnly.commit, groupPubKey: nonCanonicalSpellings(groupPubKey).uncompressed};
+        expect(Utils.try(() => validator().validate(method, statementOnly)).success).toBe(false);
+    }
 });
 
 it("ContextApiValidator.groupCreate rejects a leftover meta field", () => {
@@ -99,9 +220,17 @@ it("ContextApiValidator.groupUpdatePrivateMeta valid", () => {
 });
 
 it("ContextApiValidator.groupUpdatePolicy valid", () => {
-    const model: contextApi.GroupUpdatePolicyModel = {id: groupId, policy: {}};
+    const model: contextApi.GroupUpdatePolicyModel = {id: groupId, policy: RULES};
     const result = Utils.try(() => validator().validate("groupUpdatePolicy", model));
     expect(result.success).toBe(true);
+});
+
+it("groupUpdatePolicy and groupSetRoles carry no statement: roles and rules are not signed", () => {
+    expect(Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId, policy: RULES, commit: validStatement()})).success).toBe(false);
+    const roles = {id: groupId, changes: [{userId: "janek", role: "manager"}]};
+    expect(Utils.try(() => validator().validate("groupSetRoles", roles)).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupSetRoles", {...roles, commit: validStatement()})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupSetRoles", {...roles, changes: []})).success).toBe(false);
 });
 
 // These are the load-bearing rejections: each one is why the per-plane ACL entry bounds what a call can *do*
@@ -121,20 +250,13 @@ it("a metadata update structurally cannot carry the other plane, or the policy",
     }
 });
 
-it("groupUpdatePolicy carries neither an envelope nor a version", () => {
-    // No envelope and no CAS on this method: there is nothing to write under a key and no counter to compare.
-    for (const field of ["data", "keyId", "version"]) {
-        const model = {id: groupId, policy: {}, [field]: "x"};
+it("groupUpdatePolicy carries no envelope and no metadata version", () => {
+    // A rules change writes neither plane: nothing to write under a key and no metadata counter to compare.
+    for (const field of ["data", "keyId", "version", "expectedKeyVersion"]) {
+        const model = {id: groupId, policy: RULES, [field]: "x"};
         const result = Utils.try(() => validator().validate("groupUpdatePolicy", model));
         expect(result.success).toBe(false);
     }
-});
-
-it("groupUpdatePolicy requires a policy", () => {
-    // It used to be optional, where absent meant "leave the policy alone". On a method that does nothing else,
-    // an absent policy is a request that asks for nothing and has passed a policy gate for it.
-    const result = Utils.try(() => validator().validate("groupUpdatePolicy", {id: groupId}));
-    expect(result.success).toBe(false);
 });
 
 it("a metadata update cannot omit its version or its keyId", () => {
@@ -210,6 +332,7 @@ it("ContextApiValidator.groupGenerateNewKey valid", () => {
         data: "someData" as types.group.GroupData,
         keyId: keyId,
         grantEdge: rotationGrantEdge(tree, 2),
+        commit: validStatement("rotate"),
         rungs: rungsFor(2, 1),
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
@@ -307,6 +430,7 @@ it("ContextApiValidator.groupAddMembers valid", () => {
         keyId: keyId,
         data: "someData" as types.group.GroupData,
         transition: validAdditionTransition(),
+        commit: validStatement("add"),
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
     };
@@ -321,6 +445,7 @@ it("ContextApiValidator.groupAddMembers rejects an unknown role", () => {
         keyId: keyId,
         data: "someData" as types.group.GroupData,
         transition: validAdditionTransition(),
+        commit: validStatement("add"),
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
     };
@@ -336,12 +461,29 @@ it("ContextApiValidator.groupRemoveMembers valid", () => {
         keyId: keyId,
         data: "someData" as types.group.GroupData,
         transition: validRemovalTransition(),
+        commit: validStatement("remove"),
         rungs: [{atKeyVersion: 2, targetKeyVersion: 1, data: "rung" as types.core.UserKeyData}],
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
     };
     const result = Utils.try(() => validator().validate("groupRemoveMembers", model));
     expect(result.success).toBe(true);
+});
+
+it("SECURITY: a tree node public key in any encoding but the compressed one is refused", () => {
+    // NODE_NOT_NEW compares node keys as strings: a replaced node key re-encoded would pass for a fresh one.
+    const removal = (publicKey: types.core.EccPubKey) => {
+        const transition = validRemovalTransition();
+        transition.refreshedNodes[0].publicKey = publicKey;
+        return {
+            id: groupId, userIds: ["ola"], groupPubKey: groupPubKey, keyId: keyId, data: "someData", transition: transition,
+            commit: validStatement("remove"), rungs: [{atKeyVersion: 2, targetKeyVersion: 1, data: "rung"}],
+            expectedKeyVersion: 1, expectedRosterVersion: 1,
+        };
+    };
+    expect(Utils.try(() => validator().validate("groupRemoveMembers", removal(nodePubKey))).success).toBe(true);
+    const uncompressed = ECUtils.publicToBase58DER(ECUtils.publicFromBase58DER(nodePubKey)!, false);
+    expect(Utils.try(() => validator().validate("groupRemoveMembers", removal(uncompressed))).success).toBe(false);
 });
 
 it("ContextApiValidator.groupRemoveMembers rejects a rung with epoch zero", () => {
@@ -352,12 +494,63 @@ it("ContextApiValidator.groupRemoveMembers rejects a rung with epoch zero", () =
         keyId: keyId,
         data: "someData" as types.group.GroupData,
         transition: validRemovalTransition(),
+        commit: validStatement("remove"),
         rungs: [{atKeyVersion: 0, targetKeyVersion: 0, data: "rung" as types.core.UserKeyData}],
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
     };
     const result = Utils.try(() => validator().validate("groupRemoveMembers", model));
     expect(result.success).toBe(false);
+});
+
+it("SECURITY: groupRemoveMembers refuses a rung naming a recipientKind", () => {
+    // An era link `{recipientKind: "user", recipient}` sealed to anybody's key would pass as the unit rung, which
+    // clients never open, so the epoch would be born unreachable from below. Every rung is an epoch rung.
+    const model = {
+        id: groupId,
+        userIds: ["ola" as types.cloud.UserId],
+        groupPubKey: groupPubKey,
+        keyId: keyId,
+        data: "someData" as types.group.GroupData,
+        transition: validRemovalTransition(),
+        commit: validStatement("remove"),
+        rungs: [{atKeyVersion: 2, targetKeyVersion: 1, recipientKind: "user", recipient: "ola", data: "rung" as types.core.UserKeyData}],
+        expectedKeyVersion: 1,
+        expectedRosterVersion: 1,
+    };
+    const result = Utils.try(() => validator().validate("groupRemoveMembers", model));
+    expect(result.success).toBe(false);
+});
+
+it("SECURITY: groupGenerateNewKey refuses a rung naming an author", () => {
+    // The author of a stored rung is whoever stored it, set by the bridge; a client cannot name somebody else.
+    const tree = buildTree(["janek"], 1);
+    const model = {
+        id: groupId,
+        groupPubKey: groupPubKey,
+        data: "someData" as types.group.GroupData,
+        keyId: keyId,
+        grantEdge: rotationGrantEdge(tree, 2),
+        commit: validStatement("rotate"),
+        rungs: rungsFor(2, 1).map(rung => ({...rung, author: "ola"})),
+        expectedKeyVersion: 1,
+        expectedRosterVersion: 1,
+    };
+    const result = Utils.try(() => validator().validate("groupGenerateNewKey", model));
+    expect(result.success).toBe(false);
+});
+
+it("ContextApiValidator.groupRepairRung valid", () => {
+    const model: contextApi.GroupRepairRungModel = {id: groupId, rung: {atKeyVersion: 8, targetKeyVersion: 6, data: "rung" as types.core.UserKeyData}};
+    expect(Utils.try(() => validator().validate("groupRepairRung", model)).success).toBe(true);
+    // The author is the caller, derived by the bridge; a rung naming one is refused like any unknown field.
+    expect(Utils.try(() => validator().validate("groupRepairRung", {...model, rung: {...model.rung, author: "ola"}})).success).toBe(false);
+    // Base64 of at most 4096 bytes: no number, array or object.
+    const valid = (data: unknown) => Utils.try(() => validator().validate("groupRepairRung", {...model, rung: {...model.rung, data}})).success;
+    expect(valid(Buffer.alloc(4096).toString("base64"))).toBe(true);
+    for (const data of [Buffer.alloc(4097).toString("base64"), "rung:2->1", 60, [], {length: 60}]) {
+        expect(valid(data)).toBe(false);
+    }
 });
 
 it("ContextApiValidator.groupRemoveMembers rejects a missing rung list", () => {
@@ -369,6 +562,7 @@ it("ContextApiValidator.groupRemoveMembers rejects a missing rung list", () => {
         keyId: keyId,
         data: "someData" as types.group.GroupData,
         transition: validRemovalTransition(),
+        commit: validStatement("remove"),
         expectedKeyVersion: 1,
         expectedRosterVersion: 1,
     };
@@ -376,21 +570,80 @@ it("ContextApiValidator.groupRemoveMembers rejects a missing rung list", () => {
     expect(result.success).toBe(false);
 });
 
-it("ContextApiValidator.groupCutEra valid", () => {
-    const model: contextApi.GroupCutEraModel = {id: groupId, newFloor: 5, expectedKeyVersion: 9};
-    const result = Utils.try(() => validator().validate("groupCutEra", model));
+it("ContextApiValidator.groupSelfUpdate valid, with a node minted from no record", () => {
+    const model: contextApi.GroupSelfUpdateModel = {
+        id: groupId,
+        commit: validStatement("selfUpdate"),
+        transition: {
+            baseKeyVersion: 1,
+            refreshedNodes: [
+                {nodeIndex: 31, generation: 0, publicKey: nodePubKey},
+                {nodeIndex: 63, fromGeneration: 4, generation: 5, publicKey: nodePubKey},
+            ],
+            edges: [
+                {parentIndex: 63, parentGeneration: 5, childKind: "node", childIndex: 31, childGeneration: 0, data: "w1" as types.core.UserKeyData},
+                {isGrantEdge: true, parentGeneration: 1, childKind: "node", childIndex: 63, childGeneration: 5, data: "w2" as types.core.UserKeyData},
+            ],
+        },
+        expectedKeyVersion: 1,
+    };
+    const result = Utils.try(() => validator().validate("groupSelfUpdate", model));
     expect(result.success).toBe(true);
 });
 
-it("ContextApiValidator.groupCutEra rejects a floor below one", () => {
-    const result = Utils.try(() => validator().validate("groupCutEra", {id: groupId, newFloor: 0, expectedKeyVersion: 9}));
+it("ContextApiValidator.groupSelfUpdate refuses anything but its own fields", () => {
+    // No seats, no rungs, no keys: a self-update moves nothing but the caller's own path.
+    const model = {id: groupId, transition: {...validRemovalTransition()}, expectedKeyVersion: 1};
+    const result = Utils.try(() => validator().validate("groupSelfUpdate", model));
     expect(result.success).toBe(false);
 });
 
-it("ContextApiValidator.groupPruneArchive valid", () => {
-    const model: contextApi.GroupPruneArchiveModel = {id: groupId, belowEpoch: 4, expectedKeyVersion: 9};
-    const result = Utils.try(() => validator().validate("groupPruneArchive", model));
+it("ContextApiValidator.groupGet accepts the planning scope", () => {
+    const result = Utils.try(() => validator().validate("groupGet", {groupId: groupId, scope: "plan"}));
     expect(result.success).toBe(true);
+    const unknown = Utils.try(() => validator().validate("groupGet", {groupId: groupId, scope: "everything"}));
+    expect(unknown.success).toBe(false);
+});
+
+it("ContextApiValidator.groupGetTreeCommits valid, with and without an upper bound", () => {
+    expect(Utils.try(() => validator().validate("groupGetTreeCommits", {groupId, fromSeq: 0})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetTreeCommits", {groupId, fromSeq: 4, toSeq: 9})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetTreeCommits", {groupId, fromSeq: -1})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupGetTreeCommits", {groupId, fromSeq: 0, toSeq: 0})).success).toBe(false);
+});
+
+it("ContextApiValidator refuses a tree commit without its statement, or with a malformed one", () => {
+    const withoutCommit: Partial<contextApi.GroupCreateModel> = validGroupCreate();
+    delete withoutCommit.commit;
+    expect(Utils.try(() => validator().validate("groupCreate", withoutCommit)).success).toBe(false);
+    const malformed: Partial<types.cloud.GroupTreeCommitStatement>[] = [
+        {treeHash: "AB".repeat(32)},
+        {rosterHash: "ab".repeat(31)},
+        {signature: "AAAA" as types.core.EccSignature},
+        {op: "merge" as types.cloud.GroupTreeCommitOp},
+        {seq: 0},
+        {prevDigest: "AB".repeat(32)},
+        {prevDigest: "ab"},
+        {committerSeat: -1},
+        {path: [{...validStatement().path[0], subtreeHash: "ab"}]},
+    ];
+    for (const patch of malformed) {
+        const model = {...validGroupCreate(), commit: {...validStatement("create"), ...patch}};
+        expect(Utils.try(() => validator().validate("groupCreate", model)).success).toBe(false);
+    }
+});
+
+it("ContextApiValidator.groupGenerateNewKey takes no cutHistory, and the old cut and prune methods are gone", () => {
+    const tree = buildTree(["janek"], 1);
+    const model = {
+        id: groupId, groupPubKey, data: "someData" as types.group.GroupData, keyId, grantEdge: rotationGrantEdge(tree, 2),
+        commit: validStatement("rotate"), rungs: [], expectedKeyVersion: 1, expectedRosterVersion: 1,
+    };
+    expect(Utils.try(() => validator().validate("groupGenerateNewKey", {...model, rungs: rungsFor(2, 1)})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGenerateNewKey", {...model, cutHistory: true})).success).toBe(false);
+    for (const method of ["groupCutEra", "groupPruneArchive"]) {
+        expect(Utils.try(() => validator().validate(method, {id: groupId, newFloor: 2, expectedKeyVersion: 1})).success).toBe(false);
+    }
 });
 
 it("ContextApiValidator.groupGetKeyArchive valid without a window", () => {
@@ -402,6 +655,36 @@ it("ContextApiValidator.groupGetKeyArchive valid with a window", () => {
     const model: contextApi.GroupGetKeyArchiveModel = {id: groupId, fromKeyVersion: 2, toKeyVersion: 8};
     const result = Utils.try(() => validator().validate("groupGetKeyArchive", model));
     expect(result.success).toBe(true);
+});
+
+it("ContextApiValidator's lookup limits are the ones the Endpoint is built with", () => {
+    // Endpoint GroupApiImpl::MAX_ARCHIVE_SPANS asks for at most 128 spans; a lower limit here refuses its asks.
+    expect(ContextApiValidator.MAX_ARCHIVE_SPANS).toBe(128);
+    expect(ContextApiValidator.MAX_EPOCH_KEY_LOOKUPS).toBe(32);
+});
+
+it("ContextApiValidator.groupGetKeyArchive takes a bounded list of spans", () => {
+    const span = {at: 8, target: 4};
+    expect(Utils.try(() => validator().validate("groupGetKeyArchive", {id: groupId, spans: [span]})).success).toBe(true);
+    const full = Array.from({length: 128}, () => span);
+    expect(Utils.try(() => validator().validate("groupGetKeyArchive", {id: groupId, spans: full})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetKeyArchive", {id: groupId, spans: [...full, span]})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupGetKeyArchive", {id: groupId, spans: [{at: 0, target: 1}]})).success).toBe(false);
+});
+
+it("ContextApiValidator.groupGetEpochKeys takes bounded lists of keyIds and grant keys", () => {
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, keyIds: ["k1"], groupPubKeys: [groupPubKey]})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId})).success).toBe(true);
+    const full = Array.from({length: 32}, (_, i) => `k${i}`);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, keyIds: full})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, keyIds: [...full, "k32"]})).success).toBe(false);
+    const keys = Array.from({length: 32}, () => groupPubKey);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, groupPubKeys: keys})).success).toBe(true);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, groupPubKeys: [...keys, groupPubKey]})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, groupPubKeys: ["not a key"]})).success).toBe(false);
+    // Each keyId is a keyId: not empty, not longer than one may be.
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, keyIds: [""]})).success).toBe(false);
+    expect(Utils.try(() => validator().validate("groupGetEpochKeys", {id: groupId, keyIds: ["k".repeat(129)]})).success).toBe(false);
 });
 
 it("ContextApiValidator.groupSendCustomEvent valid without a recipient list", () => {
@@ -434,4 +717,98 @@ it("ContextApiValidator.groupSendCustomEvent rejects a payload over the 16 KB ce
     };
     const result = Utils.try(() => validator().validate("groupSendCustomEvent", model));
     expect(result.success).toBe(false);
+});
+
+it("a space's metadata is capped on its decoded bytes: 64 KiB public, 64 KiB plus a 4 KiB envelope private", () => {
+    // As the Endpoint sends it: base64 of what the client stored.
+    const meta = (bytes: number) => Buffer.alloc(bytes, 7).toString("base64");
+    const update = (method: "spaceUpdatePublicMeta"|"spaceUpdatePrivateMeta", bytes: number) =>
+        Utils.try(() => validator().validate(method, {id: "ab".repeat(32), meta: meta(bytes), version: 1})).success;
+    // A full 64 KiB public plane passes although its base64 is ~87 KiB long.
+    expect(update("spaceUpdatePublicMeta", 64 * 1024)).toBe(true);
+    expect(update("spaceUpdatePublicMeta", 64 * 1024 + 1)).toBe(false);
+    expect(update("spaceUpdatePrivateMeta", 64 * 1024 + 4 * 1024)).toBe(true);
+    expect(update("spaceUpdatePrivateMeta", 64 * 1024 + 4 * 1024 + 1)).toBe(false);
+    // Anything but base64 is counted as it is sent.
+    expect(Utils.try(() => validator().validate("spaceUpdatePublicMeta", {id: "ab".repeat(32), meta: "!".repeat(64 * 1024 + 1), version: 1})).success).toBe(false);
+});
+
+/**
+ * A space's public plane is sent once and the bridge decodes it to filter on. The model is what guarantees that:
+ * a second, queryable copy from the client would be a copy that could disagree with the bytes it claims to be.
+ */
+it("a space's public plane takes the bytes and nothing beside them", () => {
+    const bytes = Buffer.from(JSON.stringify({name: "crm"})).toString("base64");
+    const update = (model: object) =>
+        Utils.try(() => validator().validate("spaceUpdatePublicMeta", {id: "ab".repeat(32), meta: bytes, version: 1, ...model})).success;
+    expect(update({})).toBe(true);
+    expect(update({metaObject: {name: "crm"}})).toBe(false);
+    expect(update({publicMetaObject: {name: "crm"}})).toBe(false);
+});
+
+it("ContextApiValidator: a space id is always derived, 64 lowercase hex digits; groupGetMany takes 1 to 128 ids", () => {
+    const valid = (method: string, model: object) => Utils.try(() => validator().validate(method, model)).success;
+    expect(valid("spaceGet", {id: "ab".repeat(32)})).toBe(true);
+    for (const id of ["no-such-space", "AB".repeat(32), "ab".repeat(31), "ab".repeat(33)]) {
+        expect(valid("spaceGet", {id})).toBe(false);
+    }
+    expect(valid("groupGetMany", {groupIds: [groupId]})).toBe(true);
+    expect(valid("groupGetMany", {groupIds: []})).toBe(false);
+});
+
+it("ContextApiValidator.spaceGetKeyArchive takes an optional version range and a page size of 1 to 256", () => {
+    const valid = (model: object) => Utils.try(() => validator().validate("spaceGetKeyArchive", {id: "ab".repeat(32), ...model})).success;
+    expect(valid({})).toBe(true);
+    expect(valid({fromKeyVersion: 3, toKeyVersion: 9, limit: 256})).toBe(true);
+    expect(valid({fromKeyVersion: 0})).toBe(false);
+    expect(valid({limit: 257})).toBe(false);
+    expect(valid({limit: 0})).toBe(false);
+    expect(Utils.try(() => validator().validate("spaceGetKeys", {id: "ab".repeat(32), fromKeyVersion: 1})).success).toBe(false);
+});
+
+it("ContextApiValidator.spaceRotateKey takes the rungs of the new version, each exactly 60 bytes, at most 64", () => {
+    const rung = (data: unknown = Buffer.alloc(60).toString("base64")) => ({atKeyVersion: 2, targetKeyVersion: 1, data});
+    const model = (rungs: unknown) => ({id: "ab".repeat(32), keyId: "k", keys: [{keyVersion: 2, recipient: {userId: "u"}, data: "AA==", signature: "AA=="}], expectedKeyVersion: 1, rungs,
+        statement: {spaceId: "ab".repeat(32), contextId: contextId, seq: 2, prevDigest: "ab".repeat(32), op: "rotate", date: 1, keyVersion: 2, keyCommit: "ab".repeat(32),
+            addedGroups: [], addedUsers: [], removedGroups: [], removedUsers: [], refreshedGroups: [], rosterHash: "cd".repeat(32),
+            signer: "u", signerPubKey: userKeys("janek").pub58, via: "", signature: Buffer.alloc(65).toString("base64"), viaSignature: ""}});
+    const valid = (rungs: unknown) => Utils.try(() => validator().validate("spaceRotateKey", model(rungs))).success;
+    expect(valid([rung()])).toBe(true);
+    expect(valid([])).toBe(true);
+    expect(valid(Array.from({length: 65}, () => rung()))).toBe(false);
+    expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([]), rungs: undefined})).success).toBe(false);
+    // SECURITY: anything but one sealed key is storage spent, never a rung (a number, an array, a 60-long object too).
+    for (const data of ["", "AAAA", Buffer.alloc(59).toString("base64"), Buffer.alloc(61).toString("base64"), 60, [], {length: 60}]) {
+        expect(valid([rung(data)])).toBe(false);
+        expect(Utils.try(() => validator().validate("spaceRotateKey", {...model([rung()]), repairRungs: [rung(data)]})).success).toBe(false);
+    }
+});
+
+it("ContextApiValidator: a space statement carries deltas and a rosterHash, never the whole roster", () => {
+    const base = {id: "ab".repeat(32), keyId: "k", keys: [{keyVersion: 2, recipient: {userId: "u"}, data: "AA==", signature: "AA=="}], expectedKeyVersion: 1, rungs: []};
+    const statement = {spaceId: "ab".repeat(32), contextId: contextId, seq: 2, prevDigest: "ab".repeat(32), op: "rotate", date: 1, keyVersion: 2, keyCommit: "ab".repeat(32),
+        addedGroups: [], addedUsers: [], removedGroups: [], removedUsers: [], refreshedGroups: [{groupId: "g", groupKeyVersion: 2, groupPubKey: userKeys("janek").pub58}],
+        rosterHash: "cd".repeat(32), signer: "u", signerPubKey: userKeys("janek").pub58, via: "", signature: Buffer.alloc(65).toString("base64"), viaSignature: ""};
+    const valid = (st: object) => Utils.try(() => validator().validate("spaceRotateKey", {...base, statement: st})).success;
+    expect(valid(statement)).toBe(true);
+    expect(valid({...statement, rosterHash: undefined})).toBe(false);
+    expect(valid({...statement, rosterHash: "CD".repeat(32)})).toBe(false);
+    expect(valid({...statement, refreshedGroups: undefined})).toBe(false);
+    expect(valid({...statement, refreshedGroups: [{groupId: "g", groupKeyVersion: 0, groupPubKey: userKeys("janek").pub58}]})).toBe(false);
+    expect(valid({...statement, removedUsers: [""]})).toBe(false);
+    expect(valid({...statement, groups: [], users: []})).toBe(false);
+});
+
+it("a space's rules come as any subset of the eight: unknown or out-of-range rules are refused, rotateKey never nobody", () => {
+    const valid = (method: string, model: unknown) => Utils.try(() => validator().validate(method, model)).success;
+    const id = "ab".repeat(32);
+    expect(valid("spaceUpdateRules", {id, rules: {editPublicMeta: "members"}})).toBe(true);
+    expect(valid("spaceUpdateRules", {id, rules: {addGroupRecipients: "nobody", addUserRecipients: "members", removeRecipients: "managers", changeRoles: "managers",
+        changeRules: "nobody", rotateKey: "managers", editPublicMeta: "members", editPrivateMeta: "nobody"}})).toBe(true);
+    // Empty passes the shape; the service refuses it.
+    expect(valid("spaceUpdateRules", {id, rules: {}})).toBe(true);
+    expect(valid("spaceUpdateRules", {id, rules: {addRecipients: "managers"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id, rules: {rotateKey: "nobody"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id, rules: {editPublicMeta: "all"}})).toBe(false);
+    expect(valid("spaceUpdateRules", {id})).toBe(false);
 });

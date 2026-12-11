@@ -11,8 +11,15 @@ limitations under the License.
 
 import { BaseValidator } from "../../BaseValidator";
 import { TypesValidator } from "../../TypesValidator";
+import { SpaceService } from "../../../service/cloud/SpaceService";
 
 export class ContextApiValidator extends BaseValidator {
+    
+    /** Spans per `groupGetKeyArchive` call: a descent path is at most ~66 spans (2 log2 + 2 over 32-bit epochs),
+     *  with room for the alternatives a client asks for when one rung on it is broken. */
+    static readonly MAX_ARCHIVE_SPANS = 128;
+    /** keyIds, and grant keys, per `groupGetEpochKeys` call. */
+    static readonly MAX_EPOCH_KEY_LOOKUPS = 32;
     
     constructor(
         private tv: TypesValidator,
@@ -42,11 +49,13 @@ export class ContextApiValidator extends BaseValidator {
         }));
         this.registerMethod("groupCreate", this.builder.createObject({
             contextId: this.tv.cloudContextId,
-            resourceId: this.builder.optional(this.tv.uuidv4),
+            // Required: the first commit statement names the group by it, before the bridge assigns an id.
+            resourceId: this.tv.derivableResourceId,
             type: this.tv.optResourceType,
             groupPubKey: this.tv.groupPubKey,
             users: this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS),
             managers: this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS),
+            visibleTo: this.builder.optional(this.tv.groupVisibility),
             // Three envelopes, one per plane: `data` carries the roster tag, each metadata plane its own DIO
             // and its own domain-separated tag.
             data: this.tv.groupData,
@@ -55,8 +64,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             // One: the group is a grantee of itself and has exactly one grant key per epoch.
             groupKeys: this.builder.optional(this.tv.cloudGroupKeyEntrySetForNewGroup),
-            policy: this.builder.optional(this.tv.containerPolicy),
             tree: this.tv.groupTreeState,
+            commit: this.tv.groupTreeCommitStatement,
+            policy: this.builder.optional(this.tv.groupRules),
         }));
         // One plane per method, and `createObject` is strict — so a request here structurally cannot carry the
         // other plane's envelope or the policy. That is what makes the per-plane ACL entry bound the effect
@@ -76,12 +86,9 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             version: this.builder.int,
         }));
-        // No version and no keyId: the policy is outside the signed envelope, so there is nothing to CAS and no
-        // key to write it under. A caller still sending either is on an API that no longer exists and has to be
-        // told. `policy` is required — on a dedicated method an absent one asks for nothing.
         this.registerMethod("groupUpdatePolicy", this.builder.createObject({
             id: this.tv.groupId,
-            policy: this.tv.containerPolicy,
+            policy: this.tv.groupRulesUpdate,
         }));
         this.registerMethod("groupGenerateNewKey", this.builder.createObject({
             id: this.tv.groupId,
@@ -90,11 +97,11 @@ export class ContextApiValidator extends BaseValidator {
             keyId: this.tv.keyId,
             // A rotation touches no node keys: one new grant edge, and the rungs that keep the old epochs reachable.
             grantEdge: this.tv.groupTreeEdge,
+            commit: this.tv.groupTreeCommitStatement,
             rungs: this.builder.createListWithMaxLength(this.tv.groupArchiveRung, 256),
             groupKeys: this.builder.optional(this.tv.cloudGroupKeyEntrySet),
             expectedKeyVersion: this.builder.int,
             expectedRosterVersion: this.builder.int,
-            confirmationTag: this.builder.optional(this.tv.base64),
         }));
         this.registerMethod("groupDelete", this.builder.createObject({
             groupId: this.tv.groupId,
@@ -102,10 +109,10 @@ export class ContextApiValidator extends BaseValidator {
         this.registerMethod("groupGet", this.builder.createObject({
             groupId: this.tv.groupId,
             type: this.tv.optResourceType,
-            // Defaults to "path" — the caller's own climb. "full" is `O(n)` and only a client validating the whole
-            // structure for itself needs it.
-            scope: this.builder.optional(this.builder.createEnum(["path", "full"])),
-            // Serves the view needed to plan an operation on this member's seat, on top of the caller's own.
+            // Defaults to "path" — the caller's own climb. "plan" adds every node record, which planning a commit
+            // needs. "full" is `O(n)` and only a client validating the whole structure for itself needs it.
+            scope: this.builder.optional(this.builder.createEnum(["path", "plan", "full"])),
+            // Resolves these members' seats, which a removal names.
             forUserIds: this.builder.optional(this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_BATCH)),
             // Have the bridge allocate the seats instead, so the caller never needs `leafAssignment` to find one.
             forNewMembers: this.builder.optional(this.builder.range(this.builder.int, 1, TypesValidator.MAX_GROUP_BATCH)),
@@ -122,43 +129,75 @@ export class ContextApiValidator extends BaseValidator {
             // At least one, or the call is a no-op that still appends a history entry and bumps the version.
             members: this.builder.createListWithRangeLength(this.builder.createObject({
                 userId: this.tv.cloudUserId,
-                role: this.builder.createEnum(["user", "manager"]),
+                role: this.tv.containerRole,
             }), 1, TypesValidator.MAX_GROUP_BATCH),
             keyId: this.tv.keyId,
             data: this.tv.groupData,
             transition: this.tv.groupTreeAdditionTransition,
+            commit: this.tv.groupTreeCommitStatement,
             expectedKeyVersion: this.builder.int,
             expectedRosterVersion: this.builder.int,
         }));
-        this.registerMethod("groupRemoveMembers", this.builder.createObject({
+        const removal = this.builder.createObject({
             id: this.tv.groupId,
             userIds: this.builder.createListWithRangeLength(this.tv.cloudUserId, 1, TypesValidator.MAX_GROUP_BATCH),
             groupPubKey: this.tv.groupPubKey,
             keyId: this.tv.keyId,
             data: this.tv.groupData,
             transition: this.tv.groupTreeTransition,
+            commit: this.tv.groupTreeCommitStatement,
             // One epoch's worth of rungs: one mandatory unit rung plus the skip rungs, so O(log epoch) of them.
             rungs: this.builder.createListWithMaxLength(this.tv.groupArchiveRung, 256),
             // One: the group is a grantee of itself, and it has exactly one grant key per epoch.
             groupKeys: this.builder.optional(this.tv.cloudGroupKeyEntrySet),
             expectedKeyVersion: this.builder.int,
             expectedRosterVersion: this.builder.int,
-            confirmationTag: this.builder.optional(this.tv.base64),
-        }));
-        this.registerMethod("groupCutEra", this.builder.createObject({
+            abandonHistory: this.builder.optional(this.builder.bool),
+        });
+        this.registerMethod("groupRemoveMembers", removal);
+        // A reseat is a removal that keeps its subjects: the same request, another statement op.
+        this.registerMethod("groupReseat", removal);
+        this.registerMethod("groupSetRoles", this.builder.createObject({
             id: this.tv.groupId,
-            newFloor: this.builder.min(this.builder.int, 1),
+            changes: this.tv.groupRoleChanges,
+        }));
+        this.registerMethod("groupSelfUpdate", this.builder.createObject({
+            id: this.tv.groupId,
+            transition: this.tv.groupTreeSelfUpdateTransition,
+            commit: this.tv.groupTreeCommitStatement,
             expectedKeyVersion: this.builder.int,
         }));
-        this.registerMethod("groupPruneArchive", this.builder.createObject({
+        this.registerMethod("groupGetMany", this.builder.createObject({
+            groupIds: this.builder.createListWithRangeLength(this.tv.groupId, 1, TypesValidator.MAX_GROUP_BATCH),
+        }));
+        this.registerMethod("groupGetPublicKey", this.builder.createObject({
+            groupId: this.tv.groupId,
+        }));
+        this.registerMethod("groupSetVisibility", this.builder.createObject({
+            groupId: this.tv.groupId,
+            visibleTo: this.tv.groupVisibility,
+        }));
+        this.registerMethod("groupGetTreeCommits", this.builder.createObject({
+            groupId: this.tv.groupId,
+            fromSeq: this.tv.intNonNegative,
+            toSeq: this.builder.optional(this.builder.min(this.builder.int, 1)),
+        }));
+        this.registerMethod("groupRepairRung", this.builder.createObject({
             id: this.tv.groupId,
-            belowEpoch: this.builder.min(this.builder.int, 1),
-            expectedKeyVersion: this.builder.int,
+            rung: this.tv.groupArchiveRung,
         }));
         this.registerMethod("groupGetKeyArchive", this.builder.createObject({
             id: this.tv.groupId,
-            fromKeyVersion: this.builder.optional(this.builder.min(this.builder.int, 1)),
-            toKeyVersion: this.builder.optional(this.builder.min(this.builder.int, 1)),
+            ...this.archiveWindow(),
+            spans: this.builder.optional(this.builder.createListWithMaxLength(this.builder.createObject({
+                at: this.builder.min(this.builder.int, 1),
+                target: this.builder.min(this.builder.int, 1),
+            }), ContextApiValidator.MAX_ARCHIVE_SPANS)),
+        }));
+        this.registerMethod("groupGetEpochKeys", this.builder.createObject({
+            id: this.tv.groupId,
+            keyIds: this.builder.optional(this.builder.createListWithMaxLength(this.tv.keyId, ContextApiValidator.MAX_EPOCH_KEY_LOOKUPS)),
+            groupPubKeys: this.builder.optional(this.builder.createListWithMaxLength(this.tv.groupPubKey, ContextApiValidator.MAX_EPOCH_KEY_LOOKUPS)),
         }));
         this.registerMethod("groupSendCustomEvent", this.builder.createObject({
             groupId: this.tv.groupId,
@@ -166,5 +205,117 @@ export class ContextApiValidator extends BaseValidator {
             data: this.tv.unknown16Kb,
             users: this.builder.optional(this.builder.createListWithMaxLength(this.tv.cloudUserId, TypesValidator.MAX_GROUP_MEMBERS)),
         }));
+        // A recipient is a group or a user, never both: the two shapes are told apart by which id they carry.
+        const spaceRecipient = this.builder.createOneOf([
+            this.builder.createObject({groupId: this.tv.groupId, role: this.tv.containerRole}),
+            this.builder.createObject({userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole}),
+        ]);
+        const spaceKeyEntry = this.builder.createObject({
+            keyVersion: this.builder.min(this.builder.int, 1),
+            recipient: this.builder.createOneOf([
+                this.builder.createObject({groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1)}),
+                this.builder.createObject({userId: this.tv.cloudUserId}),
+            ]),
+            data: this.builder.maxLength(this.tv.base64, 4096),
+            signature: this.builder.maxLength(this.tv.base64, 1024),
+        });
+        const spaceStatement = this.builder.createObject({
+            spaceId: this.tv.spaceId,
+            contextId: this.tv.cloudContextId,
+            seq: this.builder.min(this.builder.int, 1),
+            prevDigest: this.tv.prevDigest,
+            op: this.builder.createEnum(["create", "add", "remove", "rotate"]),
+            date: this.tv.intNonNegative,
+            keyVersion: this.builder.min(this.builder.int, 1),
+            keyCommit: this.tv.sha256Hex,
+            addedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
+                groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
+            }), SpaceService.MAX_RECIPIENTS),
+            addedUsers: this.builder.createListWithMaxLength(this.builder.createObject({
+                userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey,
+            }), SpaceService.MAX_RECIPIENTS),
+            removedGroups: this.builder.createListWithMaxLength(this.tv.groupId, SpaceService.MAX_RECIPIENTS),
+            removedUsers: this.builder.createListWithMaxLength(this.tv.cloudUserId, SpaceService.MAX_RECIPIENTS),
+            refreshedGroups: this.builder.createListWithMaxLength(this.builder.createObject({
+                groupId: this.tv.groupId, groupKeyVersion: this.builder.min(this.builder.int, 1), groupPubKey: this.tv.groupPubKey,
+            }), SpaceService.MAX_RECIPIENTS),
+            rosterHash: this.tv.sha256Hex,
+            signer: this.tv.cloudUserId,
+            signerPubKey: this.tv.cloudUserPubKey,
+            via: this.builder.createOneOf([this.builder.createConst(""), this.tv.groupId]),
+            signature: this.tv.eccSignature,
+            viaSignature: this.builder.createOneOf([this.builder.createConst(""), this.tv.eccSignature]),
+        });
+        const spaceRecipients = this.builder.createListWithRangeLength(spaceRecipient, 1, SpaceService.MAX_RECIPIENTS);
+        const spaceKeys = this.builder.createListWithRangeLength(spaceKeyEntry, 1, SpaceService.MAX_RECIPIENTS);
+        const spaceId = this.builder.createObject({id: this.tv.spaceId});
+        this.registerMethod("spaceCreate", this.builder.createObject({
+            contextId: this.tv.cloudContextId,
+            resourceId: this.tv.derivableResourceId,
+            recipients: spaceRecipients,
+            keyId: this.tv.keyId,
+            keys: spaceKeys,
+            publicMeta: this.tv.spacePublicMeta,
+            privateMeta: this.tv.spacePrivateMeta,
+            statement: spaceStatement,
+            rules: this.builder.optional(this.tv.spaceRules),
+        }));
+        this.registerMethod("spaceGet", spaceId);
+        this.registerMethod("spaceGetKeyArchive", this.builder.createObject({
+            id: this.tv.spaceId,
+            ...this.archiveWindow(),
+            limit: this.builder.optional(this.builder.range(this.builder.int, 1, SpaceService.ARCHIVE_PAGE_VERSIONS)),
+        }));
+        this.registerMethod("spaceGetStatements", this.builder.createObject({
+            id: this.tv.spaceId,
+            fromSeq: this.tv.intNonNegative,
+            limit: this.builder.range(this.builder.int, 1, 100),
+        }));
+        this.registerMethod("spaceDelete", spaceId);
+        this.registerMethod("spaceList", this.builder.addFields(this.tv.listModel, {
+            contextId: this.tv.cloudContextId,
+            sortBy: this.builder.optional(this.builder.createEnum(["createDate", "lastModificationDate"])),
+        }));
+        this.registerMethod("spaceAddRecipients", this.builder.createObject({
+            id: this.tv.spaceId,
+            recipients: spaceRecipients,
+            keys: spaceKeys,
+            statement: spaceStatement,
+        }));
+        const rotation = {
+            id: this.tv.spaceId,
+            keyId: this.tv.keyId,
+            keys: spaceKeys,
+            // The ladder rules are a group's (`LadderMath.validateRungSubmission`), the data exactly one sealed key.
+            rungs: this.builder.createListWithMaxLength(this.tv.spaceRung, SpaceService.MAX_REQUEST_RUNGS),
+            // Counted with `rungs` against the same cap by the service (`SpaceService.assertRepairs`).
+            repairRungs: this.builder.optional(this.builder.createListWithMaxLength(this.tv.spaceRung, SpaceService.MAX_REQUEST_RUNGS)),
+            prune: this.builder.optional(this.builder.bool),
+            expectedKeyVersion: this.builder.min(this.builder.int, 1),
+            statement: spaceStatement,
+        };
+        this.registerMethod("spaceRotateKey", this.builder.createObject(rotation));
+        this.registerMethod("spaceRemoveRecipients", this.builder.createObject({
+            ...rotation,
+            groups: this.builder.optional(this.builder.createListWithMaxLength(this.tv.groupId, SpaceService.MAX_RECIPIENTS)),
+            users: this.builder.optional(this.builder.createListWithMaxLength(this.tv.cloudUserId, SpaceService.MAX_RECIPIENTS)),
+        }));
+        const metaUpdate = (meta: typeof this.tv.spacePublicMeta) => this.builder.createObject({
+            id: this.tv.spaceId,
+            meta: meta,
+            version: this.builder.min(this.builder.int, 1),
+        });
+        this.registerMethod("spaceSetRoles", this.builder.createObject({id: this.tv.spaceId, changes: this.tv.spaceRoleChanges}));
+        this.registerMethod("spaceUpdateRules", this.builder.createObject({id: this.tv.spaceId, rules: this.tv.spaceRules}));
+        this.registerMethod("spaceUpdatePublicMeta", metaUpdate(this.tv.spacePublicMeta));
+        this.registerMethod("spaceUpdatePrivateMeta", metaUpdate(this.tv.spacePrivateMeta));
+    }
+    
+    /** The key-version window of a ladder archive read, a group's or a space's. */
+    private archiveWindow() {
+        return {
+            fromKeyVersion: this.builder.optional(this.builder.min(this.builder.int, 1)),
+            toKeyVersion: this.builder.optional(this.builder.min(this.builder.int, 1)),
+        };
     }
 }

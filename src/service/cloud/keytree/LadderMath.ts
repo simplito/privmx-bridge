@@ -27,6 +27,12 @@ export interface RungSpan {
 export class LadderMath {
     
     /**
+     * Rungs one span may hold: the opener's plus repairs, one per author. Bounds what a reader tries per span and
+     * what a span costs in storage; filling one with garbage takes the opener and three colluding members.
+     */
+    static readonly MAX_RUNGS_PER_SPAN = 4;
+    
+    /**
      * Skip-rung targets for a newly created epoch: `a - 2^j` for every `j >= 1` with `2^j | a`, clamped to the
      * era floor. Power-of-two alignment gives two rungs per epoch amortised and `O(log delta)` descent.
      */
@@ -94,8 +100,8 @@ export class LadderMath {
      * Plans a descent from `from` down to `to`, greedily taking the largest jump that does not overshoot. For
      * an aligned rung set this is optimal and needs no shortest-path search.
      *
-     * @returns the ordered rungs to unwrap, or `null` when the target is unreachable (a gap, a pruned range,
-     *          or an era floor in the way)
+     * @returns the ordered rungs to unwrap, or `null` when the target is unreachable (a gap or an era
+     *          floor in the way)
      */
     static planDescent(from: number, to: number, available: RungSpan[]): RungSpan[] | null {
         LadderMath.assertEpoch(from, "from");
@@ -155,36 +161,61 @@ export class LadderMath {
         return 2 * Math.ceil(Math.log2(delta + 1)) + 2;
     }
     
-    /** The floor a descent cannot pass: the higher of the era floor and the prune watermark. `reason` lets a
-     *  client tell "not available to you" from "deleted" instead of surfacing a decryption failure. */
-    static descentFloor(eraFloor: number, prunedBelow?: number): {floor: number, reason: "ERA_BOUNDARY"|"PRUNED"|"NONE"} {
+    /** The floor a descent cannot pass: the era floor. `reason` lets a client tell "not available to you" from a
+     *  decryption failure. */
+    static descentFloor(eraFloor: number): {floor: number, reason: "ERA_BOUNDARY"|"NONE"} {
         LadderMath.assertEpoch(eraFloor, "eraFloor");
-        if (prunedBelow === undefined) {
-            return {floor: eraFloor, reason: eraFloor > 1 ? "ERA_BOUNDARY" : "NONE"};
-        }
-        LadderMath.assertEpoch(prunedBelow, "prunedBelow");
-        if (prunedBelow > eraFloor) {
-            return {floor: prunedBelow, reason: "PRUNED"};
-        }
         return {floor: eraFloor, reason: eraFloor > 1 ? "ERA_BOUNDARY" : "NONE"};
+    }
+    
+    /**
+     * Validates the span of a repair rung: one more rung for a span an epoch already published, appended later by
+     * any seated member holding both keys. Only canonical spans (the unit rung and the aligned skips an epoch
+     * at `at` publishes above the era floor), so a repair can neither point upwards, nor below a floor, nor
+     * add a route the descent bound and the storage bound do not already cover.
+     */
+    static validateRepairSpan(
+        span: RungSpan,
+        currentEpoch: number,
+        eraFloor: number,
+    ): {ok: true} | {ok: false, problem: LadderProblem} {
+        LadderMath.assertEpoch(currentEpoch, "currentEpoch");
+        LadderMath.assertEpoch(eraFloor, "eraFloor");
+        if (!Number.isInteger(span.at) || !Number.isInteger(span.target)) {
+            return {ok: false, problem: {kind: "NON_INTEGER", rung: span}};
+        }
+        if (span.target >= span.at) {
+            return {ok: false, problem: {kind: "DIRECTION", rung: span}};
+        }
+        if (span.at > currentEpoch) {
+            return {ok: false, problem: {kind: "FUTURE_EPOCH", rung: span, currentEpoch}};
+        }
+        if (span.target < eraFloor) {
+            return {ok: false, problem: {kind: "BELOW_ERA_FLOOR", rung: span, eraFloor}};
+        }
+        if (!LadderMath.rungSpansFor(span.at, eraFloor).some(owed => owed.target === span.target)) {
+            return {ok: false, problem: {kind: "NOT_CANONICAL", rung: span}};
+        }
+        return {ok: true};
     }
     
     /**
      * Validates a submitted rung set for an epoch being created. Pure; the caller reports the errors.
      *
      * `target < at` on every rung is the entire security guarantee of this layer. Also checked: the rung is
-     * addressed to the epoch being created, targets nothing below the era floor or prune watermark, the unit
-     * rung is present, and no span is duplicated.
+     * addressed to the epoch being created, targets nothing below the era floor, its span is
+     * one the epoch owes (`rungSpansFor`), the unit rung is present, and no span is duplicated: a commit has one author, and the rule is one rung per span per
+     * author.
      */
     static validateRungSet(
         submitted: RungSpan[],
         newEpoch: number,
         eraFloor: number,
-        prunedBelow?: number,
     ): {ok: true} | {ok: false, problem: LadderProblem} {
         LadderMath.assertEpoch(newEpoch, "newEpoch");
         LadderMath.assertEpoch(eraFloor, "eraFloor");
         
+        const canonical = LadderMath.rungSpansFor(newEpoch, eraFloor);
         const seen = new Set<string>();
         for (const rung of submitted) {
             if (!Number.isInteger(rung.at) || !Number.isInteger(rung.target)) {
@@ -199,8 +230,10 @@ export class LadderMath {
             if (rung.target < eraFloor) {
                 return {ok: false, problem: {kind: "BELOW_ERA_FLOOR", rung, eraFloor}};
             }
-            if (prunedBelow !== undefined && rung.target < prunedBelow) {
-                return {ok: false, problem: {kind: "BELOW_PRUNE_WATERMARK", rung, prunedBelow}};
+            // Only the spans the epoch owes (unit rung and aligned skips above the floor), as for a repair: what
+            // bounds an epoch's rungs to ~33 spans and makes a descent path, or a page of the archive, cover them.
+            if (!canonical.some(owed => owed.target === rung.target)) {
+                return {ok: false, problem: {kind: "NOT_CANONICAL", rung}};
             }
             const key = `${rung.at}/${rung.target}`;
             if (seen.has(key)) {
@@ -211,6 +244,34 @@ export class LadderMath {
         
         if (LadderMath.requiresUnitRung(newEpoch, eraFloor) && !seen.has(`${newEpoch}/${newEpoch - 1}`)) {
             return {ok: false, problem: {kind: "UNIT_RUNG_MISSING", newEpoch, requiredTarget: newEpoch - 1}};
+        }
+        return {ok: true};
+    }
+    
+    /**
+     * Validates the rungs submitted with a new key version of any ladder — a group's epoch or a space's key version:
+     * `validateRungSet` on their spans, then data in every rung. With `complete`, also every span the version owes
+     * (`rungSpansFor`), skips included: a space's rotation owes every span of its version whole, repairs only add beside them.
+     */
+    static validateRungSubmission(
+        rungs: {atKeyVersion: number, targetKeyVersion: number, data: string}[],
+        newEpoch: number,
+        eraFloor: number,
+        complete = false,
+    ): {ok: true} | {ok: false, problem: LadderProblem} {
+        const result = LadderMath.validateRungSet(rungs.map(rung => ({at: rung.atKeyVersion, target: rung.targetKeyVersion})), newEpoch, eraFloor);
+        if (!result.ok) {
+            return result;
+        }
+        if (complete) {
+            const missing = LadderMath.rungSpansFor(newEpoch, eraFloor).find(span => !rungs.some(rung => rung.targetKeyVersion === span.target));
+            if (missing) {
+                return {ok: false, problem: {kind: "RUNG_MISSING", newEpoch, requiredTarget: missing.target}};
+            }
+        }
+        const empty = rungs.find(rung => !rung.data);
+        if (empty) {
+            return {ok: false, problem: {kind: "EMPTY_RUNG_DATA", at: empty.atKeyVersion, target: empty.targetKeyVersion}};
         }
         return {ok: true};
     }
@@ -228,6 +289,9 @@ export type LadderProblem =
     | {kind: "DIRECTION", rung: RungSpan}
     | {kind: "WRONG_EPOCH", rung: RungSpan, expected: number}
     | {kind: "BELOW_ERA_FLOOR", rung: RungSpan, eraFloor: number}
-    | {kind: "BELOW_PRUNE_WATERMARK", rung: RungSpan, prunedBelow: number}
     | {kind: "DUPLICATE", rung: RungSpan}
-    | {kind: "UNIT_RUNG_MISSING", newEpoch: number, requiredTarget: number};
+    | {kind: "UNIT_RUNG_MISSING", newEpoch: number, requiredTarget: number}
+    | {kind: "FUTURE_EPOCH", rung: RungSpan, currentEpoch: number}
+    | {kind: "NOT_CANONICAL", rung: RungSpan}
+    | {kind: "RUNG_MISSING", newEpoch: number, requiredTarget: number}
+    | {kind: "EMPTY_RUNG_DATA", at: number, target: number};

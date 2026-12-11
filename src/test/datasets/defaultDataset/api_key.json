@@ -12,7 +12,11 @@
       "store",
       "thread",
       "stream",
-      "kvdb"
+      "kvdb",
+      "group",
+      "group:write",
+      "space",
+      "space:write"
     ],
     "enabled": true,
     "secret": "e4c21122523e8d8a6643c35b41440e61",

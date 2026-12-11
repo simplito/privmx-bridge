@@ -14,10 +14,15 @@ import * as db from "../../db/Model";
 import * as types from "../../types";
 import { AppException } from "../../api/AppException";
 
+/** Whether a caller meets a group's or a space's rule set to `who`. */
+export function meetsRule(who: types.cloud.GroupRuleWho, isManager: boolean, isMember: boolean) {
+    return who === "members" ? isMember : who === "managers" && isManager;
+}
+
 export abstract class BasePolicy<T extends {creator: types.cloud.UserId; users: types.cloud.UserId[]; managers: types.cloud.UserId[]; policy?: types.cloud.ContainerPolicy;}, I> {
     
     constructor(
-        private policyService: PolicyService,
+        protected policyService: PolicyService,
     ) {
     }
     

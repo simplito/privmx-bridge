@@ -13,6 +13,7 @@ import * as types from "../../../types";
 import * as managementStoreApi from "./ManagementStoreApiTypes";
 import * as db from "../../../db/Model";
 import { Utils } from "../../../utils/Utils";
+import { StoreFileHistory } from "../../../service/cloud/StoreFileHistory";
 
 export class ManagementStoreConverter {
     
@@ -39,7 +40,7 @@ export class ManagementStoreConverter {
         const lastUpdate = file.updates ? file.updates[file.updates.length - 1] : {author: file.author, createDate: file.createDate};
         const res: managementStoreApi.StoreFile = {
             id: file.id,
-            version: (file.updates || []).length + 1,
+            version: StoreFileHistory.getVersion(file),
             storeId: file.storeId,
             contextId: store.contextId,
             created: file.createDate,

@@ -26,6 +26,7 @@ import { ContextUserRepository } from "../service/cloud/ContextUserRepository";
 import { ThreadRepository } from "../service/cloud/ThreadRepository";
 import { ThreadMessageRepository } from "../service/cloud/ThreadMessageRepository";
 import { GroupRepository } from "../service/cloud/GroupRepository";
+import { SpaceRepository } from "../service/cloud/SpaceRepository";
 import { GroupStateRepository } from "../service/cloud/GroupStateRepository";
 import { StoreRepository } from "../service/cloud/StoreRepository";
 import { StoreFileRepository } from "../service/cloud/StoreFileRepository";
@@ -125,7 +126,17 @@ export class RepositoryFactory {
         return new GroupRepository(this.createObjectRepositoryFor(GroupRepository, session), this.createGroupStateRepository(session));
     }
     
-    /** The six collections a group's state lives in outside its document — always in the caller's session. */
+    createSpaceRepository(session?: mongodb.ClientSession) {
+        return new SpaceRepository(
+            this.createObjectRepositoryFor(SpaceRepository, session),
+            this.mongoDbManager.getRepository<string, db.space.SpaceKey>(SpaceRepository.KEY_COLLECTION_NAME, "id", session),
+            this.mongoDbManager.getRepository<string, db.space.SpaceStatementEntry>(SpaceRepository.STATEMENT_COLLECTION_NAME, "id", session),
+            this.mongoDbManager.getRepository<types.space.SpaceId, db.space.SpaceTombstone>(SpaceRepository.TOMBSTONE_COLLECTION_NAME, "id", session),
+            this.mongoDbManager.getRepository<string, db.space.SpaceRung>(SpaceRepository.RUNG_COLLECTION_NAME, "id", session),
+        );
+    }
+    
+    /** The nine collections a group's state lives in outside its document — always in the caller's session. */
     createGroupStateRepository(session?: mongodb.ClientSession) {
         const idProp = GroupStateRepository.COLLECTION_ID_PROP;
         return new GroupStateRepository(
@@ -135,6 +146,9 @@ export class RepositoryFactory {
             this.mongoDbManager.getRepository<db.group.GroupPublicMetaEntryId, db.group.GroupPublicMetaEntry>(GroupStateRepository.PUBLIC_META_ENTRY_COLLECTION_NAME, idProp, session),
             this.mongoDbManager.getRepository<db.group.GroupPrivateMetaEntryId, db.group.GroupPrivateMetaEntry>(GroupStateRepository.PRIVATE_META_ENTRY_COLLECTION_NAME, idProp, session),
             this.mongoDbManager.getRepository<db.group.GroupArchiveRungId, db.group.GroupArchiveRung>(GroupStateRepository.ARCHIVE_RUNG_COLLECTION_NAME, idProp, session),
+            this.mongoDbManager.getRepository<db.group.GroupTreeCommitId, db.group.GroupTreeCommit>(GroupStateRepository.TREE_COMMIT_COLLECTION_NAME, idProp, session),
+            this.mongoDbManager.getRepository<db.group.GroupEpochKeyId, db.group.GroupEpochKey>(GroupStateRepository.EPOCH_KEY_COLLECTION_NAME, idProp, session),
+            this.mongoDbManager.getRepository<types.group.GroupId, db.group.GroupTombstone>(GroupStateRepository.TOMBSTONE_COLLECTION_NAME, idProp, session),
         );
     }
     

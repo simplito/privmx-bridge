@@ -116,3 +116,11 @@ it("a context may set a group policy at all", async () => {
     // it was refused and these defaults could not be overridden.
     new PolicyService().validateContextPolicy({group: {listAll: "all", get: "manager"}});
 });
+
+it("a context's group policy still takes the deprecated manager-seat booleans, as 3.1.0 did", async () => {
+    // Accepted and ignored: a group's own rules decide who keeps a manager seat.
+    for (const field of ["updaterCanBeRemovedFromManagers", "ownerCanBeRemovedFromManagers"] as const) {
+        new PolicyService().validateContextPolicy({group: {[field]: "no"}});
+        new PolicyService().validateContextPolicy({thread: {[field]: "no"}});
+    }
+});

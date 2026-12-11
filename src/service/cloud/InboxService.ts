@@ -156,7 +156,7 @@ export class InboxService extends BaseContainerService {
             const newKeys = await this.cloudKeyService.checkKeysAndClients(oldInbox.contextId, availableKeyIds, oldInbox.keys, model.keys, model.keyId, oldInbox.users, oldInbox.managers);
             const groups = (oldInbox.groups || []);
             const newGroupKeys = await this.cloudKeyService.checkGroupKeysAndGrantees(oldInbox.contextId, availableKeyIds, oldInbox.groupKeys || [], model.groupKeys || [], model.keyId, groups.map(g => g.groupId));
-            const inbox = await inboxRepository.rotateKeys(oldInbox, user.userId, model.keyId, newKeys, {groups, groupKeys: newGroupKeys});
+            const inbox = await inboxRepository.rotateKeys(oldInbox, user.userId, model.keyId, newKeys, model.inboxPubKey, {groups, groupKeys: newGroupKeys});
             return {inbox, context};
         });
         this.inboxNotificationService.sendInboxUpdated(rInbox, usedContext.solution, []);
@@ -410,9 +410,7 @@ export class InboxService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(inbox, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !inbox.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(inbox, users);
         this.inboxNotificationService.sendInboxCustomEvent(inbox, keyId, data, {id: user.userId, pub: user.userPubKey}, customChannelName, users);
         return inbox;
     }
