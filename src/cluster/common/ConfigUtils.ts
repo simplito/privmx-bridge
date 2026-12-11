@@ -167,8 +167,8 @@ export function loadConfigCore(configFilePath: string, configFromFile: Partial<C
         },
         metrics: {
             enabled: process.env.PRIVMX_METRICS_ENABLED === "true",
-            username: process.env.PRIVMX_METRICS_USER || "admin",
-            password: process.env.PRIVMX_METRICS_PASSWORD || "password",
+            username: process.env.PRIVMX_METRICS_USER || "",
+            password: process.env.PRIVMX_METRICS_PASSWORD || "",
         },
         request: {
             chunkSize: parseInt(process.env.PRIVMX_REQUEST_CHUNK_SIZE || "", 10) || 5 * 1024 * 1024,
