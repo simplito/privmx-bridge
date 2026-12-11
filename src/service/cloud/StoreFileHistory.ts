@@ -13,10 +13,8 @@ import * as types from "../../types";
 import * as db from "../../db/Model";
 
 /**
- * A Store file's version counts every update it has had. It used to be derived from the length of `updates`, which
- * then had to keep every entry forever: a random-write file (a search index) gains one on every write, so its
- * document grew without bound and every read of the file carried the whole history. The counter lives in `version`
- * and `updates` keeps only the latest entries. A file written before the counter existed derives it the old way.
+ * A Store file's version counts its updates. It is kept in `version`, so `updates` only needs the latest entries; a
+ * file written before `version` existed derives it from its history.
  */
 export class StoreFileHistory {
     
