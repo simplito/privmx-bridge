@@ -219,6 +219,15 @@ it("ContextApiValidator.groupUpdatePrivateMeta valid", () => {
     expect(result.success).toBe(true);
 });
 
+it("group metadata updates accept the resourceId of a group created with an idSeed (sha256 hex), as groupCreate does", () => {
+    const derived = "ab".repeat(32) as types.core.ClientResourceId;
+    expect(Utils.try(() => validator().validate("groupCreate", {...validGroupCreate(), resourceId: derived})).success).toBe(true);
+    for (const method of ["groupUpdatePublicMeta", "groupUpdatePrivateMeta"]) {
+        expect(Utils.try(() => validator().validate(method, {...validPublicMetaUpdate(), resourceId: derived})).success).toBe(true);
+        expect(Utils.try(() => validator().validate(method, {...validPublicMetaUpdate(), resourceId: "not-a-resource-id"})).success).toBe(false);
+    }
+});
+
 it("ContextApiValidator.groupUpdatePolicy valid", () => {
     const model: contextApi.GroupUpdatePolicyModel = {id: groupId, policy: RULES};
     const result = Utils.try(() => validator().validate("groupUpdatePolicy", model));

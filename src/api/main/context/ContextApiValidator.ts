@@ -74,14 +74,14 @@ export class ContextApiValidator extends BaseValidator {
         // groupAddMembers/groupRemoveMembers.
         this.registerMethod("groupUpdatePublicMeta", this.builder.createObject({
             id: this.tv.groupId,
-            resourceId: this.builder.optional(this.tv.uuidv4),
+            resourceId: this.builder.optional(this.tv.derivableResourceId),
             data: this.tv.groupData,
             keyId: this.tv.keyId,
             version: this.builder.int,
         }));
         this.registerMethod("groupUpdatePrivateMeta", this.builder.createObject({
             id: this.tv.groupId,
-            resourceId: this.builder.optional(this.tv.uuidv4),
+            resourceId: this.builder.optional(this.tv.derivableResourceId),
             data: this.tv.groupData,
             keyId: this.tv.keyId,
             version: this.builder.int,
