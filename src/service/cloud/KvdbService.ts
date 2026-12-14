@@ -253,6 +253,15 @@ export class KvdbService extends BaseContainerService {
         return {contextId: result.contextId, results: resultArray};
     }
     
+    async deleteKvdbsByContext(contextId: types.context.ContextId, solutionId: types.cloud.SolutionId) {
+        const kvdbRepository = this.repositoryFactory.createKvdbRepository();
+        const kvdbEntryRepository = this.repositoryFactory.createKvdbEntryRepository();
+        await kvdbRepository.deleteOneByOneByContext(contextId, async kvdb => {
+            await kvdbEntryRepository.deleteAllFromKvdb(kvdb.id);
+            this.kvdbNotificationService.sendKvdbDeleted(kvdb, solutionId);
+        });
+    }
+    
     async getKvdbsByContext(executor: Executor, contextId: types.context.ContextId, listParams: types.core.ListModel2<types.kvdb.KvdbId>) {
         const ctx = await this.repositoryFactory.createContextRepository().get(contextId);
         if (!ctx) {
