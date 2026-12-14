@@ -13,7 +13,7 @@ import { IpcService } from "../Decorators";
 import { ApiMethod } from "../../../api/Decorators";
 import { Logger } from "../../../service/log/Logger";
 import { StreamRoomId } from "../../../types/stream";
-import { JanusRoomWatch } from "../../../service/cloud/JanusRoomsWatcher";
+import { JanusPublisherRef, JanusRoomWatch } from "../../../service/cloud/JanusRoomsWatcher";
 import { StreamSubscription } from "../../../api/main/stream/StreamApiTypes";
 import { UserId } from "../../../types/cloud";
 import { Timespan, Timestamp } from "../../../types/core";
@@ -140,7 +140,7 @@ export class JanusRoomsWatcherCache {
     }
     
     @ApiMethod({})
-    async removePublisher(model: JanusRoomWatch): Promise<boolean> {
+    async removePublisher(model: JanusPublisherRef): Promise<boolean> {
         this.logger.debug({ model }, "[CACHE] removePublisher invoked");
         
         const publisherId = Number(model.publisherId);
@@ -161,7 +161,7 @@ export class JanusRoomsWatcherCache {
                 remainingSubscribers: roomState.subscribers.size,
             }, "[CACHE] removePublisher: Deletion step completed");
             
-            if (this.isRoomEmpty(roomState)) {
+            if (wasDeleted && this.isRoomEmpty(roomState)) {
                 this.logger.debug({ streamRoomId: model.streamRoomId, ttl: roomState.ttl }, "[CACHE] removePublisher: Room is now EMPTY (no publishers, no members). Queuing for close.");
                 return this.queueEmptyRoom(model.host, model.streamRoomId, roomState.ttl);
             }
