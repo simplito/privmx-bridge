@@ -107,23 +107,23 @@ export class JanusRoomsWatcher {
     }
     
     private async closeDbRoomAndTriggerAutoDestroy(host: string, id: StreamRoomId) {
-        await this.repositoryFactory.withTransaction(async (session) => {
+        const janusRoomId = await this.repositoryFactory.withTransaction(async (session) => {
             const repo = this.repositoryFactory.createStreamRoomRepository(session);
             const streamRoom = await repo.get(id);
             
-            if (!streamRoom || streamRoom.state === "closed") {
-                return;
+            if (!streamRoom) {
+                return undefined;
             }
             
-            this.logger.debug("CLOSING STREAM ROOM IN DATABASE", id);
-            await repo.closeStreamRoom(id);
-            
-            await this.cache.removeRoomWatcher({host, streamRoomId: id});
-            
-            if (streamRoom.janusRoomId) {
-                await this.stopWatchingJanusRoom(streamRoom.janusRoomId);
+            if (streamRoom.state !== "closed") {
+                this.logger.debug("CLOSING STREAM ROOM IN DATABASE", id);
+                await repo.closeStreamRoom(id);
             }
+            
+            return streamRoom.janusRoomId;
         });
+        
+        await this.releaseRoom(host, id, janusRoomId);
     }
     
     async cleanupEmptyRooms(host: string, emptyRoomIds: StreamRoomId[]): Promise<void> {
@@ -178,8 +178,20 @@ export class JanusRoomsWatcher {
         }
     }
     
-    async removeRoomWatcher(host: string, streamRoomId: StreamRoomId) {
-        await this.cache.removeRoomWatcher({host, streamRoomId});
+    /**
+     * Drops every trace of a room from the watcher: its cached publishers, members and pending-close
+     * entry, plus the plugin handle this watcher keeps joined to the janus room. Best-effort and
+     * idempotent - it is the last chance to clean up for a room that is already gone from the database.
+     * Pass janusRoomId when the caller knows it (the cache may no longer hold it).
+     */
+    async releaseRoom(host: string, streamRoomId: StreamRoomId, janusRoomId?: number) {
+        try {
+            const cachedJanusRoomId = await this.cache.removeRoomWatcher({host, streamRoomId});
+            await this.stopWatchingJanusRoom(janusRoomId ?? cachedJanusRoomId);
+        }
+        catch (e) {
+            this.logger.error({ host, streamRoomId, error: e }, "Failed to release room watcher");
+        }
     }
     
     async addSubscriptions(host: string, streamRoomId: StreamRoomId, userId: UserId, subscriptions: StreamSubscription[]) {
@@ -205,8 +217,8 @@ export class JanusRoomsWatcher {
         return this.cache.getRoomSubscribers({host, streamRoomId});
     }
     
-    async stopWatchingJanusRoom(janusRoomId: number) {
-        if (this.roomHandles.has(janusRoomId)) {
+    async stopWatchingJanusRoom(janusRoomId: number | undefined) {
+        if (janusRoomId !== undefined && this.roomHandles.has(janusRoomId)) {
             await this.detachAndLeaveRoom(janusRoomId);
         }
     }

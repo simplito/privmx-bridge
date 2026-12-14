@@ -156,6 +156,23 @@ export class StreamService extends BaseContainerService {
         catch { /* best-effort cleanup of an orphaned Janus room */ }
     }
     
+    /**
+     * Frees the media-server resources of a stream room that is no longer in the database:
+     * the watcher state and the videoroom itself. Destroying the videoroom disconnects everyone
+     * still in the call, which is what deleting a room during an active call has to do - otherwise
+     * the room lives on in Janus with media flowing and no record on our side.
+     *
+     * Must run after the deleting transaction has committed, never inside it: it talks to Janus.
+     */
+    private async releaseStreamRoomMedia(streamRoom: db.stream.StreamRoom) {
+        // With a fake media server every room shares one id, so there is nothing real to detach or destroy.
+        const fake = this.config.streams.mediaServer.fake;
+        await this.janusRoomsWatcher.releaseRoom(this.host, streamRoom.id, fake ? undefined : streamRoom.janusRoomId);
+        if (!fake) {
+            await this.destroyJanusRoom(streamRoom.janusRoomId);
+        }
+    }
+    
     async updateStreamRoom(cloudUser: CloudUser, id: types.stream.StreamRoomId, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.stream.StreamRoomData, keyId: types.core.KeyId, keys: types.cloud.KeyEntrySet[], version: types.stream.StreamRoomVersion, force: boolean, policy: types.cloud.ContainerWithoutItemPolicy | undefined, resourceId: types.core.ClientResourceId | null, groups: types.cloud.GroupGrant[] = [], groupKeys: types.cloud.GroupKeyEntrySet[] = []) {
         if (policy) {
             this.policyService.validateContainerPolicyForContainer("policy", policy);
@@ -253,6 +270,7 @@ export class StreamService extends BaseContainerService {
             await streamRoomRepository.deleteStreamRoom(streamRoom.id);
             return { streamRoom, usedContext };
         });
+        await this.releaseStreamRoomMedia(result.streamRoom);
         this.streamNotificationService.sendStreamRoomDeleted(result.streamRoom, result.usedContext.solution);
         return result.streamRoom;
     }
@@ -299,8 +317,9 @@ export class StreamService extends BaseContainerService {
         });
         
         if (result.context) {
-            for (const deletedInbox of result.toNotify) {
-                this.streamNotificationService.sendStreamRoomDeleted(deletedInbox, result.context.solution);
+            for (const deletedStreamRoom of result.toNotify) {
+                await this.releaseStreamRoomMedia(deletedStreamRoom);
+                this.streamNotificationService.sendStreamRoomDeleted(deletedStreamRoom, result.context.solution);
             }
         }
         
@@ -315,6 +334,7 @@ export class StreamService extends BaseContainerService {
     async deleteStreamRoomsByContext(contextId: types.context.ContextId, solutionId: types.cloud.SolutionId) {
         const streamRoomRepository = this.repositoryFactory.createStreamRoomRepository();
         await streamRoomRepository.deleteOneByOneByContext(contextId, async streamRoom => {
+            await this.releaseStreamRoomMedia(streamRoom);
             this.streamNotificationService.sendStreamRoomDeleted(streamRoom, solutionId);
         });
     }

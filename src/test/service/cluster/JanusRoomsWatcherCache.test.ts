@@ -92,6 +92,19 @@ describe("JanusRoomsWatcherCache subscribers", () => {
         await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM });
         expect((await cache.getRoomSubscribers({ host: HOST, streamRoomId: ROOM })).length).toBe(0);
     });
+    
+    it("removeRoomWatcher reports the janus room id and drops its lookup", async () => {
+        const cache = build();
+        await withRoom(cache);
+        expect((await cache.janusRoomIdToStreamRoomId({ janusRoomId: 1 }))?.streamRoomId).toBe(ROOM);
+        
+        // The caller needs the id back to detach its plugin handle from the janus room.
+        expect(await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM })).toBe(1);
+        expect(await cache.janusRoomIdToStreamRoomId({ janusRoomId: 1 })).toBe(undefined);
+        
+        // Idempotent: releasing a room twice is a no-op.
+        expect(await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM })).toBe(undefined);
+    });
 });
 
 describe("JanusRoomsWatcherCache room emptiness", () => {
