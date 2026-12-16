@@ -31,6 +31,10 @@ export interface JanusRoomWatch {
     publisherId: number;
     ttl?: Timespan;
 }
+
+/** Identifies a watched publisher. Enough to drop it from the cache, without knowing the Janus room id. */
+export type JanusPublisherRef = Pick<JanusRoomWatch, "host" | "streamRoomId" | "publisherId">;
+
 interface VideoPluginEvent {
     janus: "event";
     session_id: number;
@@ -171,7 +175,8 @@ export class JanusRoomsWatcher {
         });
     }
     
-    async removeSessionFromWatch(model: JanusRoomWatch) {
+    // Drops a publisher from the cache without waiting for Janus to report it.
+    async removeSessionFromWatch(model: JanusPublisherRef) {
         const shouldCloseNow = await this.cache.removePublisher(model);
         if (shouldCloseNow) {
             await this.closeDbRoomAndTriggerAutoDestroy(model.host, model.streamRoomId);

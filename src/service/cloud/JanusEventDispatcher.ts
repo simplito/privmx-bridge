@@ -117,12 +117,18 @@ export class JanusEventDispatcher {
             const userId = sess.userId;
             const wasPublishing = isPublishingSession(sess);
             const subscriptions = sess.type === "subscriber" ? [...sess.subscriptions] : [];
+            // Every main session is watched as a publisher from the moment it joins, whether or not it published.
+            const publisherId = sess.type === "main" && sess.janusPublisherId !== undefined ? Number(sess.janusPublisherId) : undefined;
             const leftKey = `${streamRoomId}/${userId}`;
             const emitLeft = !leftEmitted.has(leftKey);
             if (emitLeft) {
                 leftEmitted.add(leftKey);
             }
             void (async () => {
+                if (publisherId !== undefined) {
+                    await this.janusRoomsWatcher.removeSessionFromWatch({ host: this.host, streamRoomId, publisherId }).catch(e =>
+                        this.logger.error({ streamRoomId, publisherId, error: e }, "Failed to remove publisher from cache on disconnect"));
+                }
                 if (emitLeft) {
                     await this.janusRoomsWatcher.removeSubscriber(this.host, streamRoomId, userId).catch(e =>
                         this.logger.error({ streamRoomId, userId, error: e }, "Failed to remove subscriber from cache on disconnect"));

@@ -870,6 +870,15 @@ export class StreamService extends BaseContainerService {
             }
             
             await ctx.deleteAllJanusSessionsByRoom(streamRoom.id);
+            // Drop the publisher ourselves instead of waiting for Janus to report the leave — a late or
+            // lost event would otherwise keep an abandoned room open forever.
+            if (mainSession && mainSession.janusPublisherId !== undefined) {
+                await this.janusRoomsWatcher.removeSessionFromWatch({
+                    host: this.host,
+                    streamRoomId: streamRoom.id,
+                    publisherId: Number(mainSession.janusPublisherId),
+                });
+            }
             await this.janusRoomsWatcher.removeSubscriber(this.host, streamRoom.id, user.userId);
             this.streamNotificationService.sendStreamRoomLeftEvent(streamRoom, {
                 streamRoomId: streamRoom.id,
