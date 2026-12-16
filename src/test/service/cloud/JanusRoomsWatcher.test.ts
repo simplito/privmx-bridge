@@ -101,4 +101,27 @@ describe("JanusRoomsWatcher room release", () => {
         await watcher.releaseRoom(HOST, ROOM, JANUS_ROOM);
         hasOneCall(logger.error);
     });
+    
+    it("releaseRoom detaches the plugin handle, falling back to the cached janus room id", async () => {
+        const { watcher, janusApi } = withHandle(build(null));
+        await watcher.releaseRoom(HOST, ROOM);
+        hasOneCall(janusApi.detach);
+    });
+    
+    it("releaseRoom with null keeps the plugin handle shared by a fake media server", async () => {
+        const { watcher, cache, janusApi } = withHandle(build(null));
+        await watcher.releaseRoom(HOST, ROOM, null);
+        hasOneCall(cache.removeRoomWatcher);
+        hasNoCalls(janusApi.detach);
+    });
 });
+
+/** Gives the watcher a live Janus connection with a plugin handle joined to JANUS_ROOM. */
+function withHandle<T extends ReturnType<typeof build>>(built: T) {
+    const janusApi = { detach: mockFn(async () => undefined) };
+    const internals = built.watcher as unknown as { janusConnection: unknown, mainSessionId: number, roomHandles: Map<number, number> };
+    internals.janusConnection = { janusApi };
+    internals.mainSessionId = 1;
+    internals.roomHandles.set(JANUS_ROOM, 7);
+    return { ...built, janusApi };
+}

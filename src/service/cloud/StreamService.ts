@@ -163,13 +163,15 @@ export class StreamService extends BaseContainerService {
      * the room lives on in Janus with media flowing and no record on our side.
      *
      * Must run after the deleting transaction has committed, never inside it: it talks to Janus.
+     * The videoroom is destroyed without waiting: an unreachable or silent media server must not stall
+     * the delete (admin Janus requests run one at a time and have no timeout).
      */
     private async releaseStreamRoomMedia(streamRoom: db.stream.StreamRoom) {
         // With a fake media server every room shares one id, so there is nothing real to detach or destroy.
         const fake = this.config.streams.mediaServer.fake;
-        await this.janusRoomsWatcher.releaseRoom(this.host, streamRoom.id, fake ? undefined : streamRoom.janusRoomId);
+        await this.janusRoomsWatcher.releaseRoom(this.host, streamRoom.id, fake ? null : streamRoom.janusRoomId);
         if (!fake) {
-            await this.destroyJanusRoom(streamRoom.janusRoomId);
+            void this.destroyJanusRoom(streamRoom.janusRoomId);
         }
     }
     

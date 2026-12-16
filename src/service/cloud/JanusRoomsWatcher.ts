@@ -182,12 +182,15 @@ export class JanusRoomsWatcher {
      * Drops every trace of a room from the watcher: its cached publishers, members and pending-close
      * entry, plus the plugin handle this watcher keeps joined to the janus room. Best-effort and
      * idempotent - it is the last chance to clean up for a room that is already gone from the database.
-     * Pass janusRoomId when the caller knows it (the cache may no longer hold it).
+     * Pass janusRoomId when the caller knows it (the cache may no longer hold it), or null to keep
+     * the plugin handle (a fake media server shares one janus room id between every stream room).
      */
-    async releaseRoom(host: string, streamRoomId: StreamRoomId, janusRoomId?: number) {
+    async releaseRoom(host: string, streamRoomId: StreamRoomId, janusRoomId?: number | null) {
         try {
             const cachedJanusRoomId = await this.cache.removeRoomWatcher({host, streamRoomId});
-            await this.stopWatchingJanusRoom(janusRoomId ?? cachedJanusRoomId);
+            if (janusRoomId !== null) {
+                await this.stopWatchingJanusRoom(janusRoomId ?? cachedJanusRoomId);
+            }
         }
         catch (e) {
             this.logger.error({ host, streamRoomId, error: e }, "Failed to release room watcher");
