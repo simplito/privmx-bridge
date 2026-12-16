@@ -141,19 +141,8 @@ export class MongoDbManager {
         return this.mongo.db.collection(dbCollectionName);
     }
     
-    async removeCollection(collectionType: string, collectionName: string): Promise<boolean|null> {
-        this.checkInitialization(this.mongo);
-        const dbColName = this.getCollectionName(collectionType, collectionName);
-        try {
-            return await this.mongo.db.collection(dbColName).drop();
-        }
-        catch (e) {
-            if (e instanceof mongodb.MongoError && e.code == 26) {
-                this.logger.warning("Trying to drop not existing collection '" + dbColName + "'");
-                return null;
-            }
-            return Promise.reject(e as Error);
-        }
+    async removeCollection(collectionType: string, collectionName: string): Promise<boolean> {
+        return this.deleteCollection(this.getCollectionName(collectionType, collectionName));
     }
     
     async withBinaryMongo<T, K extends string>(collectionName: string, func: (col: MongoBinaryDb<K>) => Promise<T>): Promise<T> {
@@ -261,17 +250,8 @@ export class MongoDbManager {
         }
     }
     
-    async deleteCollection(collectionName: string): Promise<boolean|null> {
+    async deleteCollection(collectionName: string): Promise<boolean> {
         this.checkInitialization(this.mongo);
-        try {
-            return await this.mongo.db.collection(collectionName).drop();
-        }
-        catch (e) {
-            if (e instanceof mongodb.MongoError && e.code == 26) {
-                this.logger.warning("Trying to drop not existing collection '" + collectionName + "'");
-                return null;
-            }
-            return Promise.reject(e as Error);
-        }
+        return this.mongo.db.collection(collectionName).drop();
     }
 }

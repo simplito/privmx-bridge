@@ -22,5 +22,5 @@ docker run \
     --health-start-period 10s \
     --health-start-interval 1s \
     -v "$MONGO_VOLUME_DIR:/data/db" \
-    mongo:7.0 \
+    mongo:9 \
     --replSet $MONGO_RS_NAME --bind_ip_all --port $MONGO_PORT
