@@ -21,6 +21,7 @@ import { ThreadService } from "./ThreadService";
 import { StoreService } from "./StoreService";
 import { InboxService } from "./InboxService";
 import { StreamService } from "./StreamService";
+import { KvdbService } from "./KvdbService";
 import { GroupService } from "./GroupService";
 import { SpaceService } from "./SpaceService";
 import { DbInconsistencyError } from "../../error/DbInconsistencyError";
@@ -40,6 +41,7 @@ export class ContextService {
         private storeService: StoreService,
         private inboxService: InboxService,
         private streamService: StreamService,
+        private kvdbService: KvdbService,
         private groupService: GroupService,
         private spaceService: SpaceService,
         private contextNotificationService: ContextNotificationService,
@@ -101,6 +103,7 @@ export class ContextService {
         await this.storeService.deleteStoresByContext(contextId, context.solution);
         await this.inboxService.deleteInboxesByContext(contextId, context.solution);
         await this.streamService.deleteStreamRoomsByContext(contextId, context.solution);
+        await this.kvdbService.deleteKvdbsByContext(contextId, context.solution);
         // Before the groups: a space names groups, never the other way round.
         await this.spaceService.deleteSpacesByContext(contextId, context.solution);
         await this.groupService.deleteGroupsByContext(contextId);

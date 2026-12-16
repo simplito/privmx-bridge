@@ -9,7 +9,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { BaseTestSet, Test, verifyResponseFor, verifyResponseIsOK } from "../BaseTestSet";
+import { BaseTestSet, shouldThrowErrorWithCode, Test, verifyResponseFor, verifyResponseIsOK } from "../BaseTestSet";
 import * as types from "../../../types";
 import * as assert from "assert";
 import { testData } from "../../datasets/testData";
@@ -78,6 +78,18 @@ export class ManagementKvdbApiTest extends BaseTestSet {
         this.helpers.authorizePlainApi();
         await this.createManyKvdbEntries();
         await this.fetchEntriesKeys();
+    }
+    
+    @Test()
+    async shouldDeleteKvdbsWithTheirContext() {
+        this.helpers.authorizePlainApi();
+        assert((await this.helpers.readCollection("kvdbEntry", {kvdbId: testData.kvdbId})).length > 0, "dataset should hold entries of the kvdb");
+        
+        verifyResponseIsOK("deleteContext", await this.plainApis.contextApi.deleteContext({contextId: testData.contextId}));
+        
+        await shouldThrowErrorWithCode(() => this.plainApis.kvdbApi.getKvdb({kvdbId: testData.kvdbId}), "KVDB_DOES_NOT_EXIST");
+        assert((await this.helpers.readCollection("kvdb", {contextId: testData.contextId})).length === 0, "kvdbs of the deleted context left behind");
+        assert((await this.helpers.readCollection("kvdbEntry", {kvdbId: testData.kvdbId})).length === 0, "entries of the deleted kvdb left behind");
     }
     
     private async fetchKvdb() {

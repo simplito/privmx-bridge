@@ -1025,6 +1025,7 @@ export class IOC {
                 this.getStoreService(),
                 this.getInboxService(),
                 this.getStreamService(),
+                this.getKvdbService(),
                 this.getGroupService(),
                 this.getSpaceService(),
                 this.getContextNotificationService(),
