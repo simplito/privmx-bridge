@@ -308,8 +308,17 @@ export interface GroupGrant {
     role: ContainerRole;
 }
 
+/**
+ * Role a recipient group holds in a space. "inherit" gives each member of the group the role they hold in the group:
+ * a manager of the group is a manager of the space, any other member a user. Whoever may change roles in the group
+ * then decides who manages the space through it, so adding a group that inherits, making one inherit and removing
+ * one take the space's `changeRoles` rule. An inheriting group does not count as the space's manager: the space
+ * keeps at least one recipient whose role is "manager" itself.
+ */
+export type SpaceGroupRole = ContainerRole|"inherit";
+
 /** Who a space's key is wrapped for: a group (its members reach it through the group's key) or one user. */
-export type SpaceRecipient = ({groupId: types.group.GroupId}|{userId: UserId; pubKey: UserPubKey})&{role: ContainerRole};
+export type SpaceRecipient = ({groupId: types.group.GroupId; role: SpaceGroupRole})|({userId: UserId; pubKey: UserPubKey; role: ContainerRole});
 
 export type SpaceStatementOp = "create"|"add"|"remove"|"rotate";
 
@@ -327,13 +336,13 @@ export interface SpaceStatementUser {
 }
 
 /** A recipient group as the bridge stores and serves it: as signed, plus its role. */
-export type SpaceRosterGroup = SpaceStatementGroup&{role: ContainerRole};
+export type SpaceRosterGroup = SpaceStatementGroup&{role: SpaceGroupRole};
 
 /** A recipient user as the bridge stores and serves it: as signed, plus its role. */
 export type SpaceRosterUser = SpaceStatementUser&{role: ContainerRole};
 
 /** A role change of one recipient of a space, addressed as `SpaceRecipient` addresses it (a user without its key). */
-export type SpaceRoleChange = ({groupId: types.group.GroupId}|{userId: UserId})&{role: ContainerRole};
+export type SpaceRoleChange = ({groupId: types.group.GroupId; role: SpaceGroupRole})|({userId: UserId; role: ContainerRole});
 
 /**
  * A space's rules: who of its recipients may do what. `members` is any recipient, directly or through a recipient

@@ -152,6 +152,15 @@ export class GroupRepository {
         return this.repository.query(q => q.and(q.eq("contextId", contextId), q.or(q.includes("users", userId), q.includes("managers", userId)))).props("id").array();
     }
     
+    /** Which of `groupIds` the user is a manager of. No query when `groupIds` is empty. */
+    async getManagedAmong(contextId: types.context.ContextId, userId: types.cloud.UserId, groupIds: types.group.GroupId[]): Promise<types.group.GroupId[]> {
+        if (groupIds.length === 0) {
+            return [];
+        }
+        const groups = await this.repository.query(q => q.and(q.eq("contextId", contextId), q.in("id", groupIds), q.includes("managers", userId))).props("id").array();
+        return groups.map(g => g.id);
+    }
+    
     /**
      * Everything a fan-out over a container's group grantees needs, out of one lookup:
      *

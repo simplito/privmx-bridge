@@ -52,10 +52,21 @@ function refused(f: () => void) {
 
 it("takes the highest of the caller's own role and the roles of its groups", () => {
     const space = {users: [{userId: alice, pubKey: pub, role: "user" as const}], groups: [{groupId: g1, role: "manager" as const, groupKeyVersion: 1}, {groupId: g2, role: "user" as const, groupKeyVersion: 1}]};
-    assert.strictEqual(SpaceService.roleOf(space, alice, []), "user");
-    assert.strictEqual(SpaceService.roleOf(space, alice, [g1]), "manager");
-    assert.strictEqual(SpaceService.roleOf(space, bob, [g2]), "user");
-    assert.strictEqual(SpaceService.roleOf(space, bob, []), undefined);
+    assert.strictEqual(SpaceService.roleOf(space, alice, [], []), "user");
+    assert.strictEqual(SpaceService.roleOf(space, alice, [g1], []), "manager");
+    assert.strictEqual(SpaceService.roleOf(space, bob, [g2], []), "user");
+    assert.strictEqual(SpaceService.roleOf(space, bob, [], []), undefined);
+});
+
+it("gives a member of an inheriting group the role the member holds in the group", () => {
+    const space = {users: [], groups: [{groupId: g1, role: "inherit" as const, groupKeyVersion: 1}, {groupId: g2, role: "user" as const, groupKeyVersion: 1}]};
+    assert.strictEqual(SpaceService.roleOf(space, alice, [g1], [g1]), "manager");
+    assert.strictEqual(SpaceService.roleOf(space, bob, [g1], []), "user");
+    // Managing a group that only holds "user" in the space gives nothing more.
+    assert.strictEqual(SpaceService.roleOf(space, bob, [g2], [g2]), "user");
+    assert.strictEqual(SpaceService.roleOf(space, bob, [], [g1]), undefined);
+    assert.strictEqual(SpaceService.grantsManager({role: "inherit"}), true);
+    assert.strictEqual(SpaceService.grantsManager({role: "user"}), false);
 });
 
 it("is stale once a recipient group is past the epoch the key was wrapped to, or is gone", () => {

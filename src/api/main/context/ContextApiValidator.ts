@@ -207,7 +207,7 @@ export class ContextApiValidator extends BaseValidator {
         }));
         // A recipient is a group or a user, never both: the two shapes are told apart by which id they carry.
         const spaceRecipient = this.builder.createOneOf([
-            this.builder.createObject({groupId: this.tv.groupId, role: this.tv.containerRole}),
+            this.builder.createObject({groupId: this.tv.groupId, role: this.tv.spaceGroupRole}),
             this.builder.createObject({userId: this.tv.cloudUserId, pubKey: this.tv.cloudUserPubKey, role: this.tv.containerRole}),
         ]);
         const spaceKeyEntry = this.builder.createObject({
