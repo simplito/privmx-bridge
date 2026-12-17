@@ -166,6 +166,7 @@ export class TypesValidator {
     prevDigest: Validator;
     groupVisibility: Validator;
     containerRole: Validator;
+    spaceGroupRole: Validator;
     /** `groupSetRoles` and the backend's `group/changeRoles`: at least one member, each with the role it ends in. */
     groupRoleChanges: Validator;
     spaceId: Validator;
@@ -406,6 +407,7 @@ export class TypesValidator {
         this.sha256Hex = hexValidator(/^[0-9a-f]{64}$/, "Expected 64 lowercase hex characters");
         this.prevDigest = this.builder.createOneOf([this.builder.createConst(""), this.sha256Hex]);
         this.containerRole = this.builder.createEnum(["user", "manager"]);
+        this.spaceGroupRole = this.builder.createEnum(["user", "manager", "inherit"]);
         this.groupRoleChanges = this.builder.createListWithRangeLength(this.builder.createObject({
             userId: this.cloudUserId,
             role: this.containerRole,
@@ -643,7 +645,7 @@ export class TypesValidator {
         // Always derived (`SpaceService.spaceId`): 64 lowercase hex digits, never anything a client names.
         this.spaceId = this.sha256Hex;
         this.spaceRoleChanges = this.builder.createListWithRangeLength(this.builder.createOneOf([
-            this.builder.createObject({groupId: this.groupId, role: this.containerRole}),
+            this.builder.createObject({groupId: this.groupId, role: this.spaceGroupRole}),
             this.builder.createObject({userId: this.cloudUserId, role: this.containerRole}),
         ]), 1, SpaceService.MAX_RECIPIENTS);
         this.stringOrNull = this.builder.createOneOf([this.builder.string, this.builder.nullValue]);

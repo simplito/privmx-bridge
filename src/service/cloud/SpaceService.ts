@@ -102,13 +102,37 @@ export class SpaceService extends BaseContainerService {
         return Crypto.sha256(new ByteWriter().tag("pmx-space-id").lp(contextId).lp(resourceId).bytes()).toString("hex") as types.space.SpaceId;
     }
     
-    /** The caller's role in the space: the highest of its own and of the groups it belongs to. */
-    static roleOf(space: {groups: types.cloud.GroupGrant[], users: {userId: types.cloud.UserId, role: types.cloud.ContainerRole}[]}, userId: types.cloud.UserId, ownGroupIds: types.group.GroupId[]): types.cloud.ContainerRole|undefined {
-        const roles = [
+    /**
+     * The caller's role in the space: the highest of its own and of the groups it belongs to. A group that inherits
+     * gives the role the caller holds in that group: `managedGroupIds` are the groups the caller is a manager of.
+     */
+    static roleOf(space: {groups: {groupId: types.group.GroupId, role: types.cloud.SpaceGroupRole}[], users: {userId: types.cloud.UserId, role: types.cloud.ContainerRole}[]},
+        userId: types.cloud.UserId, ownGroupIds: types.group.GroupId[], managedGroupIds: types.group.GroupId[]): types.cloud.ContainerRole|undefined {
+        const roles: types.cloud.ContainerRole[] = [
             ...space.users.filter(u => u.userId === userId).map(u => u.role),
-            ...space.groups.filter(g => ownGroupIds.includes(g.groupId)).map(g => g.role),
+            ...space.groups.filter(g => ownGroupIds.includes(g.groupId))
+                .map(g => g.role !== "inherit" ? g.role : managedGroupIds.includes(g.groupId) ? "manager" : "user"),
         ];
         return roles.includes("manager") ? "manager" : roles[0];
+    }
+    
+    /** A recipient whose role can make somebody a manager: one with the manager role, or a group that inherits. */
+    static grantsManager(recipient: {role: types.cloud.SpaceGroupRole}) {
+        return recipient.role === "manager" || recipient.role === "inherit";
+    }
+    
+    /**
+     * The caller's groups, and the inheriting groups of `space` it is a manager of: two queries side by side (a
+     * group's managers are its members, so the second needs nothing of the first). No second query without an
+     * inheriting group.
+     */
+    private async callerGroups(contextId: types.context.ContextId, space: {groups: {groupId: types.group.GroupId, role: types.cloud.SpaceGroupRole}[]}, userId: types.cloud.UserId) {
+        const inheriting = space.groups.filter(g => g.role === "inherit").map(g => g.groupId);
+        const [ownGroupIds, managedGroupIds] = await Promise.all([
+            this.getCallerGroupIds(contextId, userId),
+            this.repositoryFactory.createGroupRepository().getManagedAmong(contextId, userId, inheriting),
+        ]);
+        return {ownGroupIds, managedGroupIds};
     }
     
     /** True when a recipient group is past the epoch the current key was wrapped to, or cannot be found. */
@@ -345,8 +369,8 @@ export class SpaceService extends BaseContainerService {
         let caller: Caller&{role: types.cloud.ContainerRole}|undefined;
         await this.cloudAccessValidator.checkIfCanExecuteInContext(executor, space.contextId, async user => {
             this.cloudAclChecker.verifyAccess(user.acl, acl, ["spaceId=" + space.id]);
-            const ownGroupIds = await this.getCallerGroupIds(space.contextId, user.userId);
-            const role = SpaceService.roleOf(space, user.userId, ownGroupIds);
+            const {ownGroupIds, managedGroupIds} = await this.callerGroups(space.contextId, space, user.userId);
+            const role = SpaceService.roleOf(space, user.userId, ownGroupIds, managedGroupIds);
             if (!role) {
                 throw new AppException("ACCESS_DENIED");
             }
@@ -405,9 +429,13 @@ export class SpaceService extends BaseContainerService {
         const {user} = await this.cloudAccessValidator.getUserFromContext(cloudUser, model.contextId);
         this.cloudAclChecker.verifyAccess(user.acl, "context/spaceCreate", []);
         const {groups, users, groupEpochs} = await this.resolveRecipients(model.contextId, model.recipients);
-        const ownGroupIds = await this.getCallerGroupIds(model.contextId, user.userId);
-        if (SpaceService.roleOf({groups, users}, user.userId, ownGroupIds) !== "manager") {
+        const {ownGroupIds, managedGroupIds} = await this.callerGroups(model.contextId, {groups}, user.userId);
+        if (SpaceService.roleOf({groups, users}, user.userId, ownGroupIds, managedGroupIds) !== "manager") {
             throw new AppException("ACCESS_DENIED", "the creator has to be a manager of the space");
+        }
+        // An inheriting group's managers may all go, so the space needs a manager of its own.
+        if (![...groups, ...users].some(r => r.role === "manager")) {
+            throw new AppException("SPACE_LAST_MANAGER");
         }
         SpaceService.assertKeysCover(model.keys, model.recipients, 1, groupEpochs);
         const id = SpaceService.spaceId(model.contextId, model.resourceId);
@@ -456,11 +484,12 @@ export class SpaceService extends BaseContainerService {
     }
     
     async addRecipients(cloudUser: CloudUser, model: SpaceAddRecipientsModel) {
-        // Each kind of recipient added takes its own rule; handing out the manager role takes changeRoles too.
+        // Each kind of recipient added takes its own rule; what can hand out the manager role (that role, or a
+        // group that inherits its members' roles) takes changeRoles too.
         const {space, user} = await this.getForChange(cloudUser, model.id, "context/spaceAddRecipients",
             ...(model.recipients.some(r => "groupId" in r) ? ["addGroupRecipients" as const] : []),
             ...(model.recipients.some(r => "userId" in r) ? ["addUserRecipients" as const] : []),
-            ...(model.recipients.some(r => r.role === "manager") ? ["changeRoles" as const] : []));
+            ...(model.recipients.some(r => SpaceService.grantsManager(r)) ? ["changeRoles" as const] : []));
         const {groups, users, groupEpochs} = await this.resolveRecipients(space.contextId, model.recipients);
         if (groups.some(g => space.groups.some(x => x.groupId === g.groupId)) || users.some(u => space.users.some(x => x.userId === u.userId))) {
             throw new AppException("INVALID_PARAMS", "a recipient is already in the space");
@@ -495,8 +524,8 @@ export class SpaceService extends BaseContainerService {
         if (removedGroups.some(id => !space.groups.some(g => g.groupId === id)) || removedUsers.some(id => !space.users.some(u => u.userId === id))) {
             throw new AppException("INVALID_PARAMS", "not a recipient of the space");
         }
-        // Removing a manager takes its role away too.
-        if (space.groups.some(g => g.role === "manager" && removedGroups.includes(g.groupId)) || space.users.some(u => u.role === "manager" && removedUsers.includes(u.userId))) {
+        // Removing a manager, or a group that inherits roles, takes a manager's role away too.
+        if (space.groups.some(g => SpaceService.grantsManager(g) && removedGroups.includes(g.groupId)) || space.users.some(u => u.role === "manager" && removedUsers.includes(u.userId))) {
             SpaceService.requireRules(space, user.role, "changeRoles");
         }
         const users = space.users.filter(u => !removedUsers.includes(u.userId));
@@ -639,20 +668,29 @@ export class SpaceService extends BaseContainerService {
     
     /** Sets the role of recipients; one that changes nothing is done already (a retry after a lost reply). */
     async setRoles(executor: Executor, id: types.space.SpaceId, changes: types.cloud.SpaceRoleChange[]) {
-        const roles = new Map(changes.map(c => [SpaceService.recipientKey(c), c.role]));
-        if (roles.size !== changes.length) {
+        // Kept apart by kind, so a user's role stays a user's ("inherit" is a group's only) by its type.
+        const groupRoles = new Map<types.group.GroupId, types.cloud.SpaceGroupRole>();
+        const userRoles = new Map<types.cloud.UserId, types.cloud.ContainerRole>();
+        for (const change of changes) {
+            if ("groupId" in change) {
+                groupRoles.set(change.groupId, change.role);
+            }
+            else {
+                userRoles.set(change.userId, change.role);
+            }
+        }
+        if (groupRoles.size + userRoles.size !== changes.length) {
             throw new AppException("INVALID_PARAMS", "a recipient is given twice");
         }
         const {space, changed} = await this.changeBridgeState(executor, id, "changeRoles", current => {
-            const before = [...current.groups, ...current.users];
-            if ([...roles.keys()].some(key => !before.some(r => SpaceService.recipientKey(r) === key))) {
+            if ([...groupRoles.keys()].some(groupId => !current.groups.some(g => g.groupId === groupId)) || [...userRoles.keys()].some(userId => !current.users.some(u => u.userId === userId))) {
                 throw new AppException("INVALID_PARAMS", "not a recipient of the space");
             }
-            if (before.every(r => (roles.get(SpaceService.recipientKey(r)) ?? r.role) === r.role)) {
+            const groups = current.groups.map(g => ({...g, role: groupRoles.get(g.groupId) ?? g.role}));
+            const users = current.users.map(u => ({...u, role: userRoles.get(u.userId) ?? u.role}));
+            if (groups.every((g, i) => g.role === current.groups[i].role) && users.every((u, i) => u.role === current.users[i].role)) {
                 return undefined;
             }
-            const groups = current.groups.map(g => ({...g, role: roles.get(SpaceService.recipientKey(g)) ?? g.role}));
-            const users = current.users.map(u => ({...u, role: roles.get(SpaceService.recipientKey(u)) ?? u.role}));
             if (![...groups, ...users].some(r => r.role === "manager")) {
                 throw new AppException("SPACE_LAST_MANAGER");
             }

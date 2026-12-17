@@ -111,7 +111,7 @@ export class BaseContainerService {
      */
     protected async getGroupEpochs(
         contextId: types.context.ContextId,
-        containers: {groups?: types.cloud.GroupGrant[]}[],
+        containers: {groups?: {groupId: types.group.GroupId}[]}[],
     ): Promise<GroupEpochs> {
         const groupIds = Utils.unique(containers.flatMap(c => (c.groups || []).map(g => g.groupId)));
         if (groupIds.length === 0) {
