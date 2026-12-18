@@ -562,9 +562,7 @@ export class ThreadService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(thread, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !thread.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(thread, users);
         this.threadNotificationService.sendThreadCustomEvent(thread, keyId, data, {id: user.userId, pub: user.userPubKey}, customChannelName, users);
         return thread;
     }

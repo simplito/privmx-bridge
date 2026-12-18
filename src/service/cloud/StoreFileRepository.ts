@@ -13,6 +13,7 @@ import { MongoObjectRepository } from "../../db/mongo/MongoObjectRepository";
 import * as types from "../../types";
 import * as db from "../../db/Model";
 import { DateUtils } from "../../utils/DateUtils";
+import { StoreFileHistory } from "./StoreFileHistory";
 
 export class StoreFileRepository {
     
@@ -40,7 +41,7 @@ export class StoreFileRepository {
     }
     
     async getPageByStore(storeId: types.store.StoreId, listParams: types.core.ListModel, sortBy: keyof db.store.StoreFile) {
-        return this.repository.matchWithUpdates({storeId: storeId}, listParams, sortBy, "meta");
+        return this.repository.matchWithUpdates({storeId: storeId}, listParams, sortBy, "meta.publicMetaObject");
     }
     
     async getPageByStoreAndUser(storeId: types.store.StoreId, userId: types.cloud.UserId, listParams: types.core.ListModel, sortBy: keyof db.store.StoreFile) {
@@ -54,7 +55,7 @@ export class StoreFileRepository {
                 },
             ],
         };
-        return this.repository.matchWithUpdates(match, listParams, sortBy, "meta");
+        return this.repository.matchWithUpdates(match, listParams, sortBy, "meta.publicMetaObject");
     }
     
     async getPageByStore2(storeId: types.store.StoreId, listParams: types.core.ListModel2<types.store.StoreFileId>) {
@@ -96,8 +97,7 @@ export class StoreFileRepository {
     }
     
     async update(oldFile: db.store.StoreFile, modifier: types.cloud.UserId, meta: types.store.StoreFileMeta, keyId: types.core.KeyId, file: db.request.FileDefinition, thumb: db.request.FileDefinition|undefined) {
-        const updates = oldFile.updates || [];
-        updates.push({
+        const {updates, version} = StoreFileHistory.withUpdate(oldFile, {
             createDate: DateUtils.now(),
             author: modifier,
         });
@@ -115,6 +115,7 @@ export class StoreFileRepository {
                 supportsRandomWrite: thumb.supportsRandomWrite,
             } : undefined,
             updates: updates,
+            version: version,
             supportsRandomWrite: file.supportsRandomWrite,
         };
         await this.repository.update(nFile);
@@ -122,8 +123,7 @@ export class StoreFileRepository {
     }
     
     async updateMeta(oldFile: db.store.StoreFile, modifier: types.cloud.UserId, meta: types.store.StoreFileMeta, keyId: types.core.KeyId, resourceId: types.core.ClientResourceId|null) {
-        const updates = oldFile.updates || [];
-        updates.push({
+        const {updates, version} = StoreFileHistory.withUpdate(oldFile, {
             createDate: DateUtils.now(),
             author: modifier,
         });
@@ -132,6 +132,7 @@ export class StoreFileRepository {
             meta: meta,
             keyId: keyId,
             updates: updates,
+            version: version,
         };
         if (resourceId && !oldFile.clientResourceId) {
             nFile.clientResourceId = resourceId;
@@ -147,8 +148,7 @@ export class StoreFileRepository {
         newFileSize?: number,
         newChecksumSize?: number;
     }) {
-        const updates = oldFile.updates || [];
-        updates.push({
+        const {updates, version} = StoreFileHistory.withUpdate(oldFile, {
             createDate: DateUtils.now(),
             author: modifier,
         });
@@ -159,6 +159,7 @@ export class StoreFileRepository {
             size: size.newFileSize as types.core.SizeInBytes,
             checksumSize: size.newChecksumSize as types.core.SizeInBytes,
             updates: updates,
+            version: version,
         };
         await this.repository.update(nFile);
         return nFile;

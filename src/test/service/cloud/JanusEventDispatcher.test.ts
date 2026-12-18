@@ -42,7 +42,10 @@ function build() {
         sendStreamRoomLeftEvent: mockFn(empty),
     });
     const parser = new JanusNotificationParser(loggerFactory);
-    const janusRoomsWatcher = createMock<JanusRoomsWatcher>({ removeSubscriber: mockFn(async () => undefined) as any });
+    const janusRoomsWatcher = createMock<JanusRoomsWatcher>({
+        removeSubscriber: mockFn(async () => undefined) as any,
+        removeSessionFromWatch: mockFn(async () => undefined) as any,
+    });
     const dispatcher = new JanusEventDispatcher(loggerFactory, repositoryFactory, notifications, parser, new JanusVideoRoomMapper(), janusRoomsWatcher, "localhost" as any);
     return { dispatcher, notifications, janusRoomsWatcher };
 }
@@ -192,5 +195,20 @@ describe("JanusEventDispatcher.emitDisconnectEventsForSessions", () => {
         dispatcher.emitDisconnectEventsForSessions([session("subscriber")]);
         await PromiseUtils.wait(50);
         hasNoCalls(notifications.sendStreamUnsubscribedEvent as any);
+    });
+    
+    it("drops the publisher from the watcher cache without waiting for an event from Janus", async () => {
+        const { dispatcher, janusRoomsWatcher } = build();
+        dispatcher.emitDisconnectEventsForSessions([session("main", { janusPublisherId: 9 as any })]);
+        await PromiseUtils.wait(50);
+        hasOneCall(janusRoomsWatcher.removeSessionFromWatch as any);
+        expect((janusRoomsWatcher.removeSessionFromWatch as any).mock.calls[0][0]).toEqual({ host: "localhost", streamRoomId: "R", publisherId: 9 });
+    });
+    
+    it("does not touch the watcher cache for a main session that never joined a Janus room", async () => {
+        const { dispatcher, janusRoomsWatcher } = build();
+        dispatcher.emitDisconnectEventsForSessions([session("main"), session("subscriber", { janusPublisherId: 9 as any })]);
+        await PromiseUtils.wait(50);
+        hasNoCalls(janusRoomsWatcher.removeSessionFromWatch as any);
     });
 });

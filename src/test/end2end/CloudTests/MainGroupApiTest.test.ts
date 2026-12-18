@@ -12,15 +12,23 @@ limitations under the License.
 import { BaseTestSet, shouldThrowErrorWithCode2, Test } from "../BaseTestSet";
 import * as assert from "assert";
 import { testData } from "../../datasets/testData";
-import { buildTree, creationStatement, policyCommitAgainst, registerUserKey, ServedGroup } from "../../testUtils/TreeFixtures";
+import { buildTree, creationStatement, registerUserKey } from "../../testUtils/TreeFixtures";
 import * as types from "../../../types";
 import { ECUtils } from "../../../utils/crypto/ECUtils";
 import { secp256k1ToBase58 } from "../../../utils/crypto/VerifyKey";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 
 // The bridge stores group data opaquely; signing/verification is the endpoint's job (committed inside `data`).
 // These tests exercise CRUD, listing, version-CAS and referential integrity only.
 const groupIdentity = ECUtils.generateKeyPair();
 const groupPubKey = secp256k1ToBase58(groupIdentity.keyPair) as unknown as types.cloud.GroupPubKey;
+
+/** Public metadata as an endpoint sends it: the signed bytes, once. The bridge decodes them to filter on. */
+function publicMetaNamed(name: string) {
+    return {
+        publicMeta: Buffer.from(JSON.stringify({name: name})).toString("base64"),
+    } as unknown as types.group.GroupData;
+}
 
 export class GroupApiTests extends BaseTestSet {
     
@@ -37,6 +45,11 @@ export class GroupApiTests extends BaseTestSet {
     async shouldListOnlyTheRequestedGroupIds() {
         await this.createGroup();
         await this.listGroupsByIdAndVerify();
+    }
+    
+    @Test()
+    async shouldListGroupsMatchingAQueryOnTheirCurrentPublicMeta() {
+        await this.listGroupsByPublicMetaAndVerify();
     }
     
     @Test()
@@ -87,7 +100,7 @@ export class GroupApiTests extends BaseTestSet {
         this.groupId = await this.createGroupIn(testData.contextId);
     }
     
-    private async createGroupIn(contextId: types.context.ContextId): Promise<types.group.GroupId> {
+    private async createGroupIn(contextId: types.context.ContextId, publicMeta: types.group.GroupData = "PUB" as types.group.GroupData): Promise<types.group.GroupId> {
         const users = [testData.userId];
         const managers = [testData.userId];
         const tree = buildTree(users, 1);
@@ -100,7 +113,7 @@ export class GroupApiTests extends BaseTestSet {
             users: users,
             managers: managers,
             data: "AAAA" as types.group.GroupData,
-            publicMeta: "PUB" as types.group.GroupData,
+            publicMeta: publicMeta,
             privateMeta: "PRIV" as types.group.GroupData,
             keyId: testData.keyId,
             tree: tree,
@@ -167,6 +180,55 @@ export class GroupApiTests extends BaseTestSet {
         assert(all.count === 1 && all.groups[0].id === mine, `expected 1 group unfiltered, got ${all.count}`);
     }
     
+    /**
+     * `groupList` filtered by a field of the public metadata — what an application searching for a group by name
+     * sends. The plane lives in its own collection, so the test's point is that the listing matches against the
+     * entry in force: a renamed group answers to its new name and to nothing else.
+     */
+    private async listGroupsByPublicMetaAndVerify() {
+        const team = await this.createGroupIn(testData.contextId, publicMetaNamed("Team"));
+        const other = await this.createGroupIn(testData.contextId, publicMetaNamed("Other"));
+        const named = async (name: string) => (await this.apis.contextApi.groupList({
+            contextId: testData.contextId,
+            limit: 10,
+            skip: 0,
+            sortOrder: "asc",
+            query: {name: name},
+        })).groups.map(group => group.id);
+        assert(JSON.stringify(await named("Team")) === JSON.stringify([team]), "a query on public meta must serve the group that holds it");
+        assert(JSON.stringify(await named("Other")) === JSON.stringify([other]), "and only that one");
+        assert((await named("Nobody")).length === 0, "a name no group holds serves nothing");
+        
+        const renamed = await this.apis.contextApi.groupUpdatePublicMeta({
+            id: team,
+            data: publicMetaNamed("Renamed"),
+            keyId: testData.keyId,
+            version: 1 as types.group.GroupVersion,
+        });
+        assert(renamed === "OK", "groupUpdatePublicMeta did not return OK");
+        assert((await named("Team")).length === 0, "a renamed group must not answer to the name it no longer holds");
+        assert(JSON.stringify(await named("Renamed")) === JSON.stringify([team]), "a renamed group answers to its new name");
+        
+        // An endpoint from before the bridge decoded the plane itself still sends a copy beside the bytes. It is
+        // not what the listing matches, so it cannot put a group under a name its bytes do not hold.
+        await this.createGroupIn(testData.contextId, {
+            publicMeta: Buffer.from("plain").toString("base64"),
+            publicMetaObject: {name: "Renamed"},
+        } as unknown as types.group.GroupData);
+        assert(JSON.stringify(await named("Renamed")) === JSON.stringify([team]), "a copy sent beside the bytes must not answer for them");
+        assert((await named("plain")).length === 0, "and a group whose plane is not JSON answers no such query");
+        
+        // A query over the group document's own fields is unaffected by the join the metadata query brings in.
+        const byId = await this.apis.contextApi.groupList({
+            contextId: testData.contextId,
+            limit: 10,
+            skip: 0,
+            sortOrder: "asc",
+            query: {"#id": {$in: [other]}},
+        });
+        assert(byId.count === 1 && byId.groups[0].id === other, "a '#' query must keep working");
+    }
+    
     private async updateGroup() {
         const groupId = this.requireGroupId();
         // The strongest end-to-end statement of the split: the two counters advance independently, so after one
@@ -216,36 +278,29 @@ export class GroupApiTests extends BaseTestSet {
         }), "GROUP_VERSION_MISMATCH");
     }
     
-    /** The `groupUpdatePolicy` request the test user signs against the group as it stands now. */
-    private async policyCommit(groupId: types.group.GroupId, policy: types.cloud.ContainerPolicy) {
-        const {group} = await this.apis.contextApi.groupGet({groupId, scope: "plan"});
-        return policyCommitAgainst(group as unknown as ServedGroup, testData.userId, policy);
-    }
-    
     /**
-     * The policy has a method of its own, and it disturbs neither signed envelope. It is a signed commit:
-     * the chain moves, the metadata counters do not, and a commit planned on the old head is a lost race.
+     * The policy has a method of its own, and it disturbs neither signed envelope. It is bridge state: no
+     * statement, no counter moves, and the later write wins.
      */
     private async updatePolicyWithoutTouchingMetadata() {
         const groupId = this.requireGroupId();
         const before = (await this.apis.contextApi.groupGet({groupId})).group;
         
-        const first = await this.policyCommit(groupId, {get: "all" as types.cloud.PolicyEntry});
-        assert(await this.apis.contextApi.groupUpdatePolicy(first) === "OK", "groupUpdatePolicy did not return OK");
+        assert(await this.apis.contextApi.groupUpdatePolicy({id: groupId, policy: {...CommitStatement.DEFAULT_RULES, addMembers: "members"}}) === "OK",
+            "groupUpdatePolicy did not return OK");
         const after = (await this.apis.contextApi.groupGet({groupId})).group;
-        assert(after.policy.get === "all", `policy did not land, got ${String(after.policy.get)}`);
+        assert(after.policy?.addMembers === "members", `policy did not land, got ${JSON.stringify(after.policy)}`);
         assert(after.publicMetaVersion === before.publicMetaVersion, "a policy write moved the public counter");
         assert(after.privateMetaVersion === before.privateMetaVersion, "a policy write moved the private counter");
         assert(after.rosterVersion === before.rosterVersion, "a policy write moved the roster version");
+        assert(after.treeCommit?.seq === before.treeCommit?.seq, "a policy write appended a statement");
         assert(after.publicMeta.data === before.publicMeta.data, "a policy write rewrote the public envelope");
         assert(after.privateMeta.data === before.privateMeta.data, "a policy write rewrote the private envelope");
         
-        // The same statement again extends a head that is gone: a lost race, not a second write.
-        await shouldThrowErrorWithCode2(() => this.apis.contextApi.groupUpdatePolicy(first), "ROTATED_ALREADY");
-        assert(await this.apis.contextApi.groupUpdatePolicy(await this.policyCommit(groupId, {get: "user" as types.cloud.PolicyEntry})) === "OK",
-            "a second policy commit planned on the new head must land");
+        assert(await this.apis.contextApi.groupUpdatePolicy({id: groupId, policy: {...CommitStatement.DEFAULT_RULES, editPublicMeta: "members"}}) === "OK",
+            "a second policy write must land");
         const twice = (await this.apis.contextApi.groupGet({groupId})).group;
-        assert(twice.policy.get === "user", "the later policy write must win");
+        assert(twice.policy?.editPublicMeta === "members" && twice.policy?.addMembers === "managers", "the later policy write must win");
         assert(twice.publicMetaVersion === before.publicMetaVersion, "still no counter moved");
     }
     

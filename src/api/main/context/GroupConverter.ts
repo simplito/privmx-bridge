@@ -12,6 +12,7 @@ limitations under the License.
 import * as types from "../../../types";
 import * as contextApi from "./ContextApiTypes";
 import * as db from "../../../db/Model";
+import { CommitStatement } from "../../../service/cloud/keytree/CommitStatement";
 import { TreeMath } from "../../../service/cloud/keytree/TreeMath";
 import { TreeHash } from "../../../service/cloud/keytree/TreeHash";
 
@@ -102,8 +103,9 @@ export class GroupConverter {
             privateMetaVersion: group.privateMetaVersion,
             rosterVersion: group.rosterVersion,
             keyVersion: group.keyVersion,
+            visibleTo: group.visibleTo ?? "members",
             keyHistory: GroupConverter.keyHistory(group, state.epochKeys),
-            policy: group.policy || {},
+            policy: CommitStatement.isRules(group.policy) ? group.policy : undefined,
             history: state.history.map(x => this.convertHistoryEntry(x)),
             groupKeys: state.epochKeys.filter(row => row.groupKey).map(row => ({group: group.id, keys: [row.groupKey!]})),
             ...this.treeState(group, state.tree, state.treeCommit, user, scope, forUserIds, forNewMembers),
@@ -130,7 +132,29 @@ export class GroupConverter {
             privateMetaVersion: group.privateMetaVersion,
             rosterVersion: group.rosterVersion,
             keyVersion: group.keyVersion,
-            policy: group.policy || {},
+            visibleTo: group.visibleTo ?? "members",
+            policy: CommitStatement.isRules(group.policy) ? group.policy : undefined,
+        };
+        if (group.clientResourceId) {
+            res.resourceId = group.clientResourceId;
+        }
+        return res;
+    }
+    
+    /** What `groupGetPublicKey` serves: the identity key and what vouches for it, nothing a member alone may read. */
+    convertGroupPublicInfo(group: db.group.Group, treeCommit: types.cloud.GroupTreeCommitStatement): contextApi.GroupPublicInfo {
+        const res: contextApi.GroupPublicInfo = {
+            id: group.id,
+            contextId: group.contextId,
+            creator: group.creator,
+            users: group.users,
+            managers: group.managers,
+            rosterVersion: group.rosterVersion,
+            keyVersion: group.keyVersion,
+            groupPubKey: group.groupPubKey,
+            policy: CommitStatement.isRules(group.policy) ? group.policy : undefined,
+            visibleTo: group.visibleTo ?? "members",
+            treeCommit: treeCommit,
         };
         if (group.clientResourceId) {
             res.resourceId = group.clientResourceId;
@@ -178,7 +202,6 @@ export class GroupConverter {
             // Handed back so the caller does not have to find them in `leafAssignment` itself.
             ...(forUserIds === undefined ? {} : {subjectLeafPositions: subjects}),
             ...(forNewMembers === undefined ? {} : {nextFreeSeats: seats}),
-            ...(group.archivePrunedBelow !== undefined ? {archivePrunedBelow: group.archivePrunedBelow} : {}),
         };
     }
     
@@ -249,9 +272,6 @@ export class GroupConverter {
             keyHistory: GroupConverter.keyHistory(group, epochKeys),
             rungs: rungs,
         };
-        if (group.archivePrunedBelow !== undefined) {
-            res.archivePrunedBelow = group.archivePrunedBelow;
-        }
         return res;
     }
     

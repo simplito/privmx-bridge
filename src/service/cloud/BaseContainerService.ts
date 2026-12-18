@@ -80,6 +80,30 @@ export class BaseContainerService {
     }
     
     /**
+     * Throws USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER if a custom notification is addressed to anybody the
+     * container does not reach: its users and managers, plus the members of every group granted on it — the
+     * same recipients the notification services fan out to when no `users` is given.
+     *
+     * Costs no query unless an addressee is outside the direct rosters, and membership is read out of a Set, so
+     * addressing a whole roster stays linear.
+     */
+    protected async assertCustomNotificationRecipients(container: GranteeContainer, users: types.cloud.UserId[]|undefined): Promise<void> {
+        if (!users || users.length === 0) {
+            return;
+        }
+        const members = new Set([...container.users, ...container.managers]);
+        const outside = users.filter(u => !members.has(u));
+        if (outside.length === 0) {
+            return;
+        }
+        const groupIds = (container.groups || []).map(g => g.groupId);
+        const {groupsByUser} = await this.repositoryFactory.createGroupRepository().getGranteeView(groupIds);
+        if (outside.some(u => !groupsByUser.has(u))) {
+            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
+        }
+    }
+    
+    /**
      * Current epoch of every group granted on the given containers, in one query. Takes a list so a page of
      * containers costs the same as one; a page granting no groups costs no query at all.
      *
@@ -87,7 +111,7 @@ export class BaseContainerService {
      */
     protected async getGroupEpochs(
         contextId: types.context.ContextId,
-        containers: {groups?: types.cloud.GroupGrant[]}[],
+        containers: {groups?: {groupId: types.group.GroupId}[]}[],
     ): Promise<GroupEpochs> {
         const groupIds = Utils.unique(containers.flatMap(c => (c.groups || []).map(g => g.groupId)));
         if (groupIds.length === 0) {

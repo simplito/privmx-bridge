@@ -92,6 +92,19 @@ describe("JanusRoomsWatcherCache subscribers", () => {
         await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM });
         expect((await cache.getRoomSubscribers({ host: HOST, streamRoomId: ROOM })).length).toBe(0);
     });
+    
+    it("removeRoomWatcher reports the janus room id and drops its lookup", async () => {
+        const cache = build();
+        await withRoom(cache);
+        expect((await cache.janusRoomIdToStreamRoomId({ janusRoomId: 1 }))?.streamRoomId).toBe(ROOM);
+        
+        // The caller needs the id back to detach its plugin handle from the janus room.
+        expect(await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM })).toBe(1);
+        expect(await cache.janusRoomIdToStreamRoomId({ janusRoomId: 1 })).toBe(undefined);
+        
+        // Idempotent: releasing a room twice is a no-op.
+        expect(await cache.removeRoomWatcher({ host: HOST, streamRoomId: ROOM })).toBe(undefined);
+    });
 });
 
 describe("JanusRoomsWatcherCache room emptiness", () => {
@@ -107,7 +120,7 @@ describe("JanusRoomsWatcherCache room emptiness", () => {
         await cache.addSubscriber({ host: HOST, streamRoomId: ROOM, userId: USER_A });
         
         // Last publisher leaves, but a viewer is still in the room.
-        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 })).toBe(false);
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(false);
         expect((await cache.getRoomSubscribers({ host: HOST, streamRoomId: ROOM })).length).toBe(1);
         
         // The viewer leaving is the transition that finally empties the room.
@@ -117,7 +130,17 @@ describe("JanusRoomsWatcherCache room emptiness", () => {
     it("removePublisher empties a publisher-only room (no members)", async () => {
         const cache = build();
         await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 });
-        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 })).toBe(true);
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(true);
+    });
+    
+    it("removePublisher is idempotent: only the removal that empties the room reports it", async () => {
+        const cache = build();
+        await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 });
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(true);
+        // The Bridge drops the publisher on teardown and Janus may report the same leave afterwards.
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(false);
+        // A publisher that was never watched does not empty the room either.
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 999 })).toBe(false);
     });
     
     it("removeSubscriber reports empty when the last member leaves a publisher-less room", async () => {
@@ -135,7 +158,7 @@ describe("JanusRoomsWatcherCache stream room ttl (grace period)", () => {
         const cache = build();
         await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100, ttl: NO_TTL });
         // ttl 0 => removePublisher signals "close now".
-        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 })).toBe(true);
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(true);
         const due = await cache.extractPendingEmptyRooms({ limit: 10 });
         expect(due.length).toBe(1);
         expect(due[0]?.streamRoomId as string).toBe(ROOM);
@@ -145,7 +168,7 @@ describe("JanusRoomsWatcherCache stream room ttl (grace period)", () => {
         const cache = build();
         await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100, ttl: ONE_HOUR });
         // ttl > 0 => removePublisher does NOT signal an immediate close; the room is queued for later.
-        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 })).toBe(false);
+        expect(await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 })).toBe(false);
         // The deadline is an hour out, so nothing is due yet.
         expect((await cache.extractPendingEmptyRooms({ limit: 10 })).length).toBe(0);
     });
@@ -160,7 +183,7 @@ describe("JanusRoomsWatcherCache stream room ttl (grace period)", () => {
     it("rejoining within the grace period cancels the pending close (publisher)", async () => {
         const cache = build();
         await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100, ttl: ONE_HOUR });
-        await cache.removePublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 100 });
+        await cache.removePublisher({ host: HOST, streamRoomId: ROOM, publisherId: 100 });
         // Someone rejoins before the deadline.
         await cache.addPublisher({ host: HOST, streamRoomId: ROOM, janusRoomId: 1, publisherId: 101, ttl: ONE_HOUR });
         expect((await cache.extractPendingEmptyRooms({ limit: 10 })).length).toBe(0);

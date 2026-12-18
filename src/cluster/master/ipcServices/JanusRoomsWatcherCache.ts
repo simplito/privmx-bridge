@@ -13,7 +13,7 @@ import { IpcService } from "../Decorators";
 import { ApiMethod } from "../../../api/Decorators";
 import { Logger } from "../../../service/log/Logger";
 import { StreamRoomId } from "../../../types/stream";
-import { JanusRoomWatch } from "../../../service/cloud/JanusRoomsWatcher";
+import { JanusPublisherRef, JanusRoomWatch } from "../../../service/cloud/JanusRoomsWatcher";
 import { StreamSubscription } from "../../../api/main/stream/StreamApiTypes";
 import { UserId } from "../../../types/cloud";
 import { Timespan, Timestamp } from "../../../types/core";
@@ -140,7 +140,7 @@ export class JanusRoomsWatcherCache {
     }
     
     @ApiMethod({})
-    async removePublisher(model: JanusRoomWatch): Promise<boolean> {
+    async removePublisher(model: JanusPublisherRef): Promise<boolean> {
         this.logger.debug({ model }, "[CACHE] removePublisher invoked");
         
         const publisherId = Number(model.publisherId);
@@ -161,7 +161,7 @@ export class JanusRoomsWatcherCache {
                 remainingSubscribers: roomState.subscribers.size,
             }, "[CACHE] removePublisher: Deletion step completed");
             
-            if (this.isRoomEmpty(roomState)) {
+            if (wasDeleted && this.isRoomEmpty(roomState)) {
                 this.logger.debug({ streamRoomId: model.streamRoomId, ttl: roomState.ttl }, "[CACHE] removePublisher: Room is now EMPTY (no publishers, no members). Queuing for close.");
                 return this.queueEmptyRoom(model.host, model.streamRoomId, roomState.ttl);
             }
@@ -288,28 +288,31 @@ export class JanusRoomsWatcherCache {
         return a.streamId === b.streamId && a.streamTrackId === b.streamTrackId;
     }
     
+    /** Returns the janus room id the dropped state pointed at, so the caller can detach its handle. */
     @ApiMethod({})
-    async removeRoomWatcher(model: { host: string, streamRoomId: StreamRoomId }) {
+    async removeRoomWatcher(model: { host: string, streamRoomId: StreamRoomId }): Promise<number | undefined> {
         this.logger.debug({ host: model.host, streamRoomId: model.streamRoomId }, "[CACHE] removeRoomWatcher invoked");
+        
+        const deletedPending = this.pendingEmptyRooms.delete(model.streamRoomId);
+        this.logger.debug({ deletedPending }, "[CACHE] removeRoomWatcher: Cleared from pendingEmptyRooms");
         
         const hostRooms = this.hostsMap.get(model.host);
         if (!hostRooms) {
             this.logger.debug({ host: model.host }, "[CACHE] removeRoomWatcher: Host not found. Aborting.");
-            return;
+            return undefined;
         }
         
         const roomState = hostRooms.get(model.streamRoomId);
-        if (roomState) {
-            const deletedJanusId = this.janusRoomIdToStreamRoomIdMap.delete(roomState.janusRoomId);
-            const deletedHostRoom = hostRooms.delete(model.streamRoomId);
-            this.logger.debug({ deletedJanusId, deletedHostRoom, janusRoomId: roomState.janusRoomId }, "[CACHE] removeRoomWatcher: Cleared from internal maps");
-        }
-        else {
+        if (!roomState) {
             this.logger.debug({ streamRoomId: model.streamRoomId }, "[CACHE] removeRoomWatcher: roomState not found. Nothing to delete from maps.");
+            return undefined;
         }
         
-        const deletedPending = this.pendingEmptyRooms.delete(model.streamRoomId);
-        this.logger.debug({ deletedPending }, "[CACHE] removeRoomWatcher: Cleared from pendingEmptyRooms");
+        const deletedJanusId = this.janusRoomIdToStreamRoomIdMap.delete(roomState.janusRoomId);
+        const deletedHostRoom = hostRooms.delete(model.streamRoomId);
+        this.logger.debug({ deletedJanusId, deletedHostRoom, janusRoomId: roomState.janusRoomId }, "[CACHE] removeRoomWatcher: Cleared from internal maps");
+        
+        return roomState.janusRoomId || undefined;
     }
     
     @ApiMethod({})

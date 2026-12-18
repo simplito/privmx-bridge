@@ -134,9 +134,9 @@ The table below outlines the primary configuration options available for this ap
 | server.ssl.privKeyPath           | PRIVMX_SSL_PRIV_KEY_PATH           | "privkey.pem"                          | Path to SSL private key file |
 | db.mongo.url                     | PRIVMX_MONGO_URL                   | "mongodb://localhost:27017/"           | MongoDB connection URL |
 | db.storageProviderName           | PRIVMX_STORAGE_PROVIDER_NAME       | "fs"                                   | Name of the storage provider |
-| metrics.enabled                  | PRIVMX_METRICS_ENABLED             | false                                  | Enables metrics |
-| metrics.username                 | PRIVMX_METRICS_USER                | "admin"                                | Username for metrics endpoint |
-| metrics.password                 | PRIVMX_METRICS_PASSWORD            | "password"                             | Password for metrics endpoint |
+| metrics.enabled                  | PRIVMX_METRICS_ENABLED             | false                                  | Enables metrics if metrics user and password are set |
+| metrics.username                 | PRIVMX_METRICS_USER                |                                        | Username for metrics endpoint |
+| metrics.password                 | PRIVMX_METRICS_PASSWORD            |                                        | Password for metrics endpoint |
 | request.chunkSize                | PRIVMX_REQUEST_CHUNK_SIZE          | 5242880 (5MiB)                         | Request chunk size in bytes |
 | loggerEscapeNewLine              | PRIVMX_LOGGER_ESCAPE_NEW_LINE      | true                                   | Escapes newlines in logs |
 | apiRateLimit.enabled             | PMX_LIMITER_ENABLED                | false                                  | Enables API rate limiter |

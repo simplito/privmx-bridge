@@ -21,6 +21,8 @@ import { StoreService } from "../../../service/cloud/StoreService";
 import { InboxService } from "../../../service/cloud/InboxService";
 import { StreamService } from "../../../service/cloud/StreamService";
 import { GroupService } from "../../../service/cloud/GroupService";
+import { KvdbService } from "../../../service/cloud/KvdbService";
+import { SpaceService } from "../../../service/cloud/SpaceService";
 import { CloudAclChecker } from "../../../service/cloud/CloudAclChecker";
 import { PolicyService } from "../../../service/cloud/PolicyService";
 import { ActiveUsersMap } from "../../../cluster/master/ipcServices/ActiveUsers";
@@ -107,7 +109,9 @@ function createContextService(context: db.context.Context, seatedUser: db.contex
         createMock<StoreService>({}),
         createMock<InboxService>({}),
         createMock<StreamService>({}),
+        createMock<KvdbService>({}),
         createMock<GroupService>({}),
+        createMock<SpaceService>({}),
         contextNotificationService,
         activeUsersMap,
         "localhost" as types.core.Host,

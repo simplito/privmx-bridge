@@ -290,14 +290,14 @@ export class MongoObjectRepository<K extends string|number, V> implements Object
     }
     
     /** Perform find with sort, skip and limit and returns list of found elements and count of all matched elements */
-    async matchX(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryRootField?: string) {
-        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryRootField)] : [];
+    async matchX(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryMetaPath?: string) {
+        const mongoQueries = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryMetaPath)] : [];
         return this.getMatchingPage([{$match: match}, ...mongoQueries], listParams, sortBy);
     }
     
     /** Extracts lastModificationDate from item and uses it for sorting */
-    async matchWithUpdates(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryRootField?: string) {
-        const extendedStage: any[] = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryRootField)] : [];
+    async matchWithUpdates(match: any, listParams: types.core.ListModel, sortBy: keyof V, queryMetaPath?: string) {
+        const extendedStage: any[] = listParams.query ? [MongoQueryConverter.convertQuery(listParams.query, queryMetaPath)] : [];
         if (sortBy === "updates") {
             extendedStage.push({
                 $addFields: {
@@ -388,7 +388,14 @@ export class MongoObjectRepository<K extends string|number, V> implements Object
         return obj;
     }
     
+    /**
+     * Shares one in-flight query among concurrent callers asking the same. Never inside a transaction: a read there
+     * has to be made in the transaction's own snapshot, or a write based on it gets no write conflict.
+     */
     protected withSingleFlightCache<T>(key: string, query: () => Promise<T>): Promise<T> {
+        if (this.session) {
+            return query();
+        }
         if (this.dbCache.has(key)) {
             return this.dbCache.get(key) as Promise<T>;
         }

@@ -156,6 +156,25 @@ export class StreamService extends BaseContainerService {
         catch { /* best-effort cleanup of an orphaned Janus room */ }
     }
     
+    /**
+     * Frees the media-server resources of a stream room that is no longer in the database:
+     * the watcher state and the videoroom itself. Destroying the videoroom disconnects everyone
+     * still in the call, which is what deleting a room during an active call has to do - otherwise
+     * the room lives on in Janus with media flowing and no record on our side.
+     *
+     * Must run after the deleting transaction has committed, never inside it: it talks to Janus.
+     * The videoroom is destroyed without waiting: an unreachable or silent media server must not stall
+     * the delete (admin Janus requests run one at a time and have no timeout).
+     */
+    private async releaseStreamRoomMedia(streamRoom: db.stream.StreamRoom) {
+        // With a fake media server every room shares one id, so there is nothing real to detach or destroy.
+        const fake = this.config.streams.mediaServer.fake;
+        await this.janusRoomsWatcher.releaseRoom(this.host, streamRoom.id, fake ? null : streamRoom.janusRoomId);
+        if (!fake) {
+            void this.destroyJanusRoom(streamRoom.janusRoomId);
+        }
+    }
+    
     async updateStreamRoom(cloudUser: CloudUser, id: types.stream.StreamRoomId, users: types.cloud.UserId[], managers: types.cloud.UserId[], data: types.stream.StreamRoomData, keyId: types.core.KeyId, keys: types.cloud.KeyEntrySet[], version: types.stream.StreamRoomVersion, force: boolean, policy: types.cloud.ContainerWithoutItemPolicy | undefined, resourceId: types.core.ClientResourceId | null, groups: types.cloud.GroupGrant[] = [], groupKeys: types.cloud.GroupKeyEntrySet[] = []) {
         if (policy) {
             this.policyService.validateContainerPolicyForContainer("policy", policy);
@@ -253,6 +272,7 @@ export class StreamService extends BaseContainerService {
             await streamRoomRepository.deleteStreamRoom(streamRoom.id);
             return { streamRoom, usedContext };
         });
+        await this.releaseStreamRoomMedia(result.streamRoom);
         this.streamNotificationService.sendStreamRoomDeleted(result.streamRoom, result.usedContext.solution);
         return result.streamRoom;
     }
@@ -299,8 +319,9 @@ export class StreamService extends BaseContainerService {
         });
         
         if (result.context) {
-            for (const deletedInbox of result.toNotify) {
-                this.streamNotificationService.sendStreamRoomDeleted(deletedInbox, result.context.solution);
+            for (const deletedStreamRoom of result.toNotify) {
+                await this.releaseStreamRoomMedia(deletedStreamRoom);
+                this.streamNotificationService.sendStreamRoomDeleted(deletedStreamRoom, result.context.solution);
             }
         }
         
@@ -315,6 +336,7 @@ export class StreamService extends BaseContainerService {
     async deleteStreamRoomsByContext(contextId: types.context.ContextId, solutionId: types.cloud.SolutionId) {
         const streamRoomRepository = this.repositoryFactory.createStreamRoomRepository();
         await streamRoomRepository.deleteOneByOneByContext(contextId, async streamRoom => {
+            await this.releaseStreamRoomMedia(streamRoom);
             this.streamNotificationService.sendStreamRoomDeleted(streamRoom, solutionId);
         });
     }
@@ -848,6 +870,15 @@ export class StreamService extends BaseContainerService {
             }
             
             await ctx.deleteAllJanusSessionsByRoom(streamRoom.id);
+            // Drop the publisher ourselves instead of waiting for Janus to report the leave — a late or
+            // lost event would otherwise keep an abandoned room open forever.
+            if (mainSession && mainSession.janusPublisherId !== undefined) {
+                await this.janusRoomsWatcher.removeSessionFromWatch({
+                    host: this.host,
+                    streamRoomId: streamRoom.id,
+                    publisherId: Number(mainSession.janusPublisherId),
+                });
+            }
             await this.janusRoomsWatcher.removeSubscriber(this.host, streamRoom.id, user.userId);
             this.streamNotificationService.sendStreamRoomLeftEvent(streamRoom, {
                 streamRoomId: streamRoom.id,
@@ -974,9 +1005,7 @@ export class StreamService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(streamRoom, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !streamRoom.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(streamRoom, users);
         
         this.streamNotificationService.sendStreamCustomEvent(streamRoom, keyId, data, { id: user.userId, pub: user.userPubKey }, customChannelName, users);
         return streamRoom;

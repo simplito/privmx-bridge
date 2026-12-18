@@ -19,7 +19,7 @@ import { TreeHash } from "../../../../service/cloud/keytree/TreeHash";
 import { TreeMath } from "../../../../service/cloud/keytree/TreeMath";
 import { ECUtils } from "../../../../utils/crypto/ECUtils";
 import { Crypto } from "../../../../utils/crypto/Crypto";
-import { buildTree, creationStatement, planCommit, policyStatement, signStatement, statementFor, userKeys } from "../../../testUtils/TreeFixtures";
+import { buildTree, creationStatement, planCommit, signStatement, statementFor, userKeys } from "../../../testUtils/TreeFixtures";
 
 /**
  * The bridge's check of a commit statement: every field against what the bridge derived, then the signature.
@@ -49,15 +49,13 @@ function honest() {
         keyVersion: 6,
         groupPubKey: NEXT_GROUP_PUB,
         rosterVersion: 8,
-        rosterHash: TreeHash.rosterHash(users, []),
-        policyHash: CommitStatement.policyHash({}, "u0" as types.cloud.UserId),
+        rosterHash: TreeHash.rosterHash(users),
         tree: TreeHash.of(plan.after),
         committer: "u0" as types.cloud.UserId,
         committerPubKey: userKeys("u0").pub58,
         committerSeat: 0,
         path: plan.refreshedNodes,
-        addedUsers: [],
-        addedManagers: [],
+        added: [],
         removed: ["u40" as types.cloud.UserId],
     };
     return {statement, expected};
@@ -125,7 +123,7 @@ describe("CommitStatement signature", () => {
 /** The vectors `test/fixtures/keytree/reference.py` in the endpoint writes from the spec; this is a byte-identical copy. */
 interface Vectors {
     signedBytes: {statement: Omit<types.cloud.GroupTreeCommitStatement, "signature">, expectedHex: string}[];
-    policyHash: {policy: types.cloud.ContainerPolicy, creator: types.cloud.UserId, expectedHex: string}[];
+    rosterHash: {members: string[], expectedHex: string}[];
 }
 
 function vectors(): Vectors {
@@ -136,26 +134,19 @@ function vectors(): Vectors {
 describe("CommitStatement shared vectors", () => {
     it("signed bytes match the shared vectors", () => {
         const all = vectors().signedBytes;
-        assert.ok(all.some(v => v.statement.op === "policy"), "a policy op among them");
+        assert.deepStrictEqual(all.map(v => v.statement.op), ["remove", "add", "reseat"]);
         for (const vector of all) {
             assert.strictEqual(CommitStatement.signedBytes(vector.statement).toString("hex"), vector.expectedHex, vector.statement.op);
+            assert.ok(CommitStatement.signedBytes(vector.statement).subarray(0, 19).equals(Buffer.from("pmx-tree-commit-v2\0")));
         }
     });
     
-    it("SECURITY: policy hash matches the shared vectors", () => {
-        const all = vectors().policyHash;
-        assert.strictEqual(all.length, 6);
+    it("SECURITY: roster hash matches the shared vectors", () => {
+        const all = vectors().rosterHash;
+        assert.strictEqual(all.length, 5);
         for (const vector of all) {
-            assert.strictEqual(CommitStatement.policyHash(vector.policy, vector.creator).toString("hex"), vector.expectedHex, JSON.stringify(vector));
+            assert.strictEqual(TreeHash.rosterHash(vector.members).toString("hex"), vector.expectedHex, JSON.stringify(vector.members));
         }
-    });
-    
-    it("inherit, default and absent resolve to the frozen v3 rules, never the context's", () => {
-        for (const value of [undefined, "inherit", "default"] as const) {
-            assert.strictEqual(CommitStatement.resolve({update: value}, "update"), "manager");
-            assert.strictEqual(CommitStatement.resolve({ownerCanBeRemovedFromManagers: value}, "ownerCanBeRemovedFromManagers"), "yes");
-        }
-        assert.strictEqual(CommitStatement.resolve({rotateKeys: "manager,owner"}, "rotateKeys"), "manager,owner", "verbatim");
     });
 });
 
@@ -207,11 +198,8 @@ describe("CommitStatement.validate", () => {
         ["keyVersion", cs => ({...cs, keyVersion: 5})],
         ["groupPubKey", cs => ({...cs, groupPubKey: GROUP_PUB})],
         ["rosterVersion", cs => ({...cs, rosterVersion: 7})],
-        ["rosterHash", cs => ({...cs, rosterHash: TreeHash.rosterHash(SEATS, []).toString("hex")})],
+        ["rosterHash", cs => ({...cs, rosterHash: TreeHash.rosterHash(SEATS).toString("hex")})],
         ["rosterHash", cs => ({...cs, rosterHash: cs.rosterHash.toUpperCase()})],
-        ["policyHash", cs => ({...cs, policyHash: CommitStatement.policyHash({update: "user"}, "u0" as types.cloud.UserId).toString("hex")})],
-        ["policyHash", cs => ({...cs, policyHash: CommitStatement.policyHash({}, "u1" as types.cloud.UserId).toString("hex")})],
-        ["policy", cs => ({...cs, policy: {}})],
         ["treeHash", cs => ({...cs, treeHash: TreeHash.treeHash(TreeHash.of(BASE)).toString("hex")})],
         ["committer", cs => ({...cs, committer: "u1" as types.cloud.UserId})],
         ["committerPubKey", cs => ({...cs, committerPubKey: userKeys("u1").pub58})],
@@ -221,8 +209,7 @@ describe("CommitStatement.validate", () => {
         ["path", cs => ({...cs, path: cs.path.map((e, i) => i === 0 ? {...e, generation: e.generation + 1} : e)})],
         ["path", cs => ({...cs, path: cs.path.map((e, i) => i === 0 ? {...e, publicKey: GROUP_PUB as unknown as types.core.EccPubKey} : e)})],
         ["path", cs => ({...cs, path: cs.path.map((e, i) => i === 0 ? {...e, subtreeHash: cs.path[1].subtreeHash} : e)})],
-        ["addedUsers", cs => ({...cs, addedUsers: ["u40" as types.cloud.UserId]})],
-        ["addedManagers", cs => ({...cs, addedManagers: ["u40" as types.cloud.UserId]})],
+        ["added", cs => ({...cs, added: ["u40" as types.cloud.UserId]})],
         ["removed", cs => ({...cs, removed: []})],
         ["removed", cs => ({...cs, removed: ["u40", "u40"] as types.cloud.UserId[]})],
         ["date", cs => ({...cs, date: NOW - CommitStatement.DATE_TOLERANCE_MS - 1})],
@@ -270,45 +257,29 @@ describe("CommitStatement.validate", () => {
             [{kind: "BAD_COMMIT_STATEMENT", field: "date"}]);
     });
     
-    it("validate refuses a policy on an add, and its absence on a policy op", () => {
-        const {statement, expected} = honest();
-        assert.deepStrictEqual(check(signStatement({...statement, policy: {update: "all"}}, "u0"), expected), [{kind: "BAD_COMMIT_STATEMENT", field: "policy"}]);
-        const tree = BASE;
-        const previous = creationStatement(tree, "u0", {groupId: "res", groupPubKey: GROUP_PUB, users: SEATS, managers: [], date: NOW - 1});
-        const change = policyStatement(tree, 2, 5, "u0", {update: "user"}, {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 1, users: SEATS, managers: [], date: NOW, previous, creator: "u0"});
-        const policyExpected: ExpectedStatement = {...expected, op: "policy", prevDigest: CommitStatement.digest(previous), notBefore: previous.date, keyVersion: 5, groupPubKey: GROUP_PUB, rosterVersion: 1,
-            rosterHash: TreeHash.rosterHash(SEATS, []), tree: TreeHash.of(tree), path: [], removed: [],
-            policyHash: CommitStatement.policyHash({update: "user"}, "u0" as types.cloud.UserId)};
-        assert.deepStrictEqual(check(change, policyExpected), []);
-        const bare: Partial<types.cloud.GroupTreeCommitStatement> = {...change};
-        delete bare.policy;
-        assert.deepStrictEqual(check(signStatement(bare as types.cloud.GroupTreeCommitStatement, "u0"), policyExpected), [{kind: "BAD_COMMIT_STATEMENT", field: "policy"}]);
-    });
-    
     it("roster lists must arrive sorted, as signed", () => {
         const {expected} = honest();
         const plan = planCommit(BASE, 5, {kind: "add", committer: "u0", members: ["zed", "amy"], positions: [64, 65]});
         const statement = statementFor(plan, {kind: "add", committer: "u0", members: ["zed", "amy"], positions: [64, 65]},
             {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 8, users: [...SEATS, "zed", "amy"], managers: [], date: NOW});
-        assert.deepStrictEqual(statement.addedUsers, ["amy", "zed"]);
-        const unsorted = signStatement({...statement, addedUsers: ["zed", "amy"] as types.cloud.UserId[]});
-        const kinds = check(unsorted, {...expected, op: "add", addedUsers: ["zed", "amy"] as types.cloud.UserId[]});
-        assert.ok(kinds.some(p => p.kind === "BAD_COMMIT_STATEMENT" && p.field === "addedUsers"));
+        assert.deepStrictEqual(statement.added, ["amy", "zed"]);
+        const unsorted = signStatement({...statement, added: ["zed", "amy"] as types.cloud.UserId[]});
+        const kinds = check(unsorted, {...expected, op: "add", added: ["zed", "amy"] as types.cloud.UserId[]});
+        assert.ok(kinds.some(p => p.kind === "BAD_COMMIT_STATEMENT" && p.field === "added"));
     });
 });
 
 describe("CommitStatement.checkStoredState", () => {
     const roster = {users: SEATS, managers: [] as string[]};
-    const creator = "u0";
     
     /** u0 creates the group (statement 1), u40 self-updates (statement 2): what storage holds afterwards. */
     function stored() {
         const created = planCommit({numLeaves: 64, leafAssignment: SEATS as types.cloud.UserId[], nodes: [], edges: []}, 0, {kind: "create", committer: "u0"}, 1);
         const create = statementFor(created, {kind: "create", committer: "u0"}, {groupId: "8b3f4c2e-1d5a-4e6b-9c7d-0a1b2c3d4e5f", groupPubKey: GROUP_PUB, rosterVersion: 1, ...roster});
         const update = planCommit(created.after, 1, {kind: "selfUpdate", committer: "u40"}, 2);
-        const second = statementFor(update, {kind: "selfUpdate", committer: "u40"}, {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 1, creator, ...roster});
+        const second = statementFor(update, {kind: "selfUpdate", committer: "u40"}, {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 1, ...roster});
         return {
-            group: {treeCommitSeq: 2, keyVersion: 1, groupPubKey: GROUP_PUB, rosterVersion: 1, creator: "u0" as types.cloud.UserId, ...roster},
+            group: {treeCommitSeq: 2, keyVersion: 1, groupPubKey: GROUP_PUB, rosterVersion: 1, ...roster},
             tree: update.after,
             statements: new Map([[1, create], [2, second]]),
         };
@@ -339,13 +310,9 @@ describe("CommitStatement.checkStoredState", () => {
         assert.ok(CommitStatement.checkStoredState({...group, users: [...SEATS, "outsider"]}, tree, statements).some(p => p.includes("rosterHash")));
     });
     
-    it("checkStoredState reports a stored policy, or creator, the latest statement does not hash", () => {
+    it("roles are not the statement's: a member moved between the lists is no problem", () => {
         const {group, tree, statements} = stored();
-        assert.deepStrictEqual(CommitStatement.checkStoredState({...group, policy: {update: "all"}}, tree, statements),
-            ["the stored policy does not hash to the latest statement's policyHash"]);
-        assert.deepStrictEqual(CommitStatement.checkStoredState({...group, policy: {get: "all"}}, tree, statements), [], "an unsigned field");
-        assert.deepStrictEqual(CommitStatement.checkStoredState({...group, creator: "u1" as types.cloud.UserId}, tree, statements),
-            ["the stored policy does not hash to the latest statement's policyHash"]);
+        assert.deepStrictEqual(CommitStatement.checkStoredState({...group, users: SEATS.slice(1), managers: ["u0"]}, tree, statements), []);
     });
     
     it("SECURITY: finds a filled node still vouched for by a former member", () => {
@@ -362,10 +329,19 @@ describe("CommitStatement.checkStoredState", () => {
         const healed = planCommit(tree, 1, {kind: "selfUpdate", committer: "u35"}, 3);
         const old = tree.nodes.find(n => n.nodeIndex === 95)!;
         const rolledBack = {...healed.after, nodes: healed.after.nodes.map(n => n.nodeIndex === 95 ? old : n)};
-        const ctx = {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 1, creator, ...roster};
+        const ctx = {groupId: "grp", groupPubKey: GROUP_PUB, rosterVersion: 1, ...roster};
         statements.set(3, statementFor(healed, {kind: "selfUpdate", committer: "u35"}, ctx));
         statements.set(4, statementFor({...healed, after: rolledBack, refreshedNodes: [], seq: 4}, {kind: "selfUpdate", committer: "u0"}, ctx));
         const problems = CommitStatement.checkStoredState({...group, treeCommitSeq: 4}, rolledBack, statements);
         assert.deepStrictEqual(problems, ["node 63 is not vouched for by statement 3"]);
+    });
+});
+
+describe("CommitStatement.isRules", () => {
+    it("takes exactly the eight rules, each a valid value: anything else is a group stored before the format", () => {
+        for (const policy of [{update: "manager"}, {}, undefined, {...CommitStatement.DEFAULT_RULES, trimHistory: "managers"}, {...CommitStatement.DEFAULT_RULES, addMembers: "all"}]) {
+            assert.strictEqual(CommitStatement.isRules(policy), false, JSON.stringify(policy));
+        }
+        assert.strictEqual(CommitStatement.isRules(CommitStatement.DEFAULT_RULES), true);
     });
 });

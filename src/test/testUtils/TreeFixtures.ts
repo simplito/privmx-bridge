@@ -79,6 +79,7 @@ export type PlanOp =
     | {kind: "create", committer: string}
     | {kind: "add", committer: string, members: string[], positions: number[]}
     | {kind: "remove", committer: string, removed: string[]}
+    | {kind: "reseat", committer: string, removed: string[]}
     | {kind: "selfUpdate", committer: string};
 
 /** What an honest endpoint submits for one commit, and the state the bridge holds once it is applied. */
@@ -162,11 +163,13 @@ export function planCommit(before: types.cloud.GroupTreeState, keyVersion: numbe
             TreeMath.keyedPath(position, numLeaves).forEach(nodeIndex => fill.add(nodeIndex));
         });
     }
-    else if (op.kind === "remove") {
+    else if (op.kind === "remove" || op.kind === "reseat") {
         for (const removed of op.removed) {
             const position = seating.indexOf(userId(removed));
             blankedPositions.push(position);
-            seating[position] = "" as types.cloud.UserId;
+            if (op.kind === "remove") {
+                seating[position] = "" as types.cloud.UserId;
+            }
             TreeMath.keyedPath(position, numLeaves).forEach(nodeIndex => blank.add(nodeIndex));
         }
         // Know(r): plus every filled node a leaver minted, and every ancestor of it.
@@ -268,41 +271,26 @@ export function signStatement(unsigned: Omit<types.cloud.GroupTreeCommitStatemen
     return {...unsigned, signature: signature.toString("base64") as types.core.EccSignature};
 }
 
-/** What a statement names besides the tree: the group, the grant key and the roster after the commit. */
+/** What a statement names besides the tree: the group, the grant key and the members after the commit (`users`
+ *  and `managers` together: the statement signs who, not in which role). */
 export interface StatementContext {
     groupId: string;
     groupPubKey: types.cloud.GroupPubKey;
     rosterVersion: number;
     users: string[];
     managers: string[];
-    /** For an addition: which of the newcomers join as managers. */
-    addedManagers?: string[];
     date?: number;
     /** The statement this one extends; none at seq 1. */
     previous?: types.cloud.GroupTreeCommitStatement;
-    /** The group's policy after a creation (default `{}`). A policy commit carries its op's. */
-    policy?: types.cloud.ContainerPolicy;
-    /** The group's creator, for `policyHash` (default: the committer at creation, else the committer). */
-    creator?: string;
-    /** Overrides the derived `policyHash` (default: a creation's or policy op's own policy, else the extended
-     *  statement's, else `{}` with the creator). */
-    policyHash?: string;
 }
 
-/** Every op a statement can name: the planned ones, plus those that move no node. */
-export type StatementOp = PlanOp|{kind: "rotate", committer: string}|{kind: "policy", committer: string, policy: types.cloud.ContainerPolicy};
+/** Every op a statement can name: the planned ones, plus a rotation, which moves no node. */
+export type StatementOp = PlanOp|{kind: "rotate", committer: string};
 
 /** The signed statement an honest committer sends with `plan`. */
 export function statementFor(plan: Plan, op: StatementOp, ctx: StatementContext): types.cloud.GroupTreeCommitStatement {
     const sorted = (values: string[]) => TreeHash.sortedUnique(values.map(userId));
-    // A creation has no deltas: its `rosterHash` binds the genesis roster.
-    const addedManagers = op.kind === "add" ? (ctx.addedManagers ?? []) : [];
-    const addedUsers = op.kind === "add" ? op.members.filter(m => !addedManagers.includes(m)) : [];
     const hashes = TreeHash.childHashes(TreeHash.of(plan.after));
-    const creator = userId(ctx.creator ?? op.committer);
-    const policy = op.kind === "create" ? (ctx.policy ?? {}) : op.kind === "policy" ? op.policy : undefined;
-    const policyHash = ctx.policyHash
-        ?? (policy !== undefined || !ctx.previous ? CommitStatement.policyHash(policy ?? {}, creator).toString("hex") : ctx.previous.policyHash);
     return signStatement({
         seq: plan.seq,
         prevDigest: ctx.previous ? CommitStatement.digest(ctx.previous) : "",
@@ -313,18 +301,16 @@ export function statementFor(plan: Plan, op: StatementOp, ctx: StatementContext)
         keyVersion: plan.keyVersion,
         groupPubKey: ctx.groupPubKey,
         rosterVersion: ctx.rosterVersion,
-        rosterHash: TreeHash.rosterHash(ctx.users, ctx.managers).toString("hex"),
+        rosterHash: TreeHash.rosterHash([...ctx.users, ...ctx.managers]).toString("hex"),
         treeHash: TreeHash.treeHash(TreeHash.of(plan.after)).toString("hex"),
-        policyHash,
         committer: userId(op.committer),
         committerPubKey: userKeys(op.committer).pub58,
         committerSeat: plan.after.leafAssignment.indexOf(userId(op.committer)),
         path: plan.refreshedNodes.map(node => ({nodeIndex: node.nodeIndex, generation: node.generation, publicKey: node.publicKey,
             subtreeHash: hashes.get(node.nodeIndex)!.toString("hex")})),
-        addedUsers: sorted(addedUsers),
-        addedManagers: sorted(addedManagers),
-        removed: sorted(op.kind === "remove" ? op.removed : []),
-        ...(policy !== undefined ? {policy} : {}),
+        // A creation has no deltas: its `rosterHash` binds the genesis members.
+        added: sorted(op.kind === "add" ? op.members : []),
+        removed: sorted(op.kind === "remove" || op.kind === "reseat" ? op.removed : []),
     });
 }
 
@@ -341,12 +327,6 @@ export function rotationStatement(tree: types.cloud.GroupTreeState, seq: number,
     return statementFor({refreshedNodes: [], edges: [], blankedPositions: [], blanked: [], after: tree, keyVersion: newKeyVersion, seq}, {kind: "rotate", committer}, ctx);
 }
 
-/** A policy commit's statement: the tree, epoch and roster as they stand, an empty path, the next seq. `ctx.creator`
- *  is the group's creator, which the new `policyHash` names. */
-export function policyStatement(tree: types.cloud.GroupTreeState, seq: number, keyVersion: number, committer: string, policy: types.cloud.ContainerPolicy, ctx: StatementContext) {
-    return statementFor({refreshedNodes: [], edges: [], blankedPositions: [], blanked: [], after: tree, keyVersion, seq}, {kind: "policy", committer, policy}, ctx);
-}
-
 /** The bridge's description of `op` — the caller and the subjects, nothing the client computed. */
 export function commitOpFor(op: PlanOp, plan: Plan): CommitOp {
     const committer = userId(op.committer);
@@ -354,7 +334,8 @@ export function commitOpFor(op: PlanOp, plan: Plan): CommitOp {
         case "create": return {kind: "create", committer};
         case "selfUpdate": return {kind: "selfUpdate", committer};
         case "add": return {kind: "add", committer, addedUsers: op.members.map(userId), positions: op.positions};
-        case "remove": return {kind: "remove", committer, removedUsers: op.removed.map(userId), blankedPositions: plan.blankedPositions};
+        case "remove":
+        case "reseat": return {kind: op.kind, committer, removedUsers: op.removed.map(userId), blankedPositions: plan.blankedPositions};
     }
 }
 
@@ -412,7 +393,6 @@ export interface ServedGroup {
     rosterVersion: number;
     users: types.cloud.UserId[];
     managers: types.cloud.UserId[];
-    creator?: types.cloud.UserId;
     treeCommit?: types.cloud.GroupTreeCommitStatement;
 }
 
@@ -433,21 +413,6 @@ export function commitAgainst(served: ServedGroup, op: PlanOp, groupPubKey?: typ
         ...(served.treeCommit ? {previous: served.treeCommit} : {}),
     });
     return {plan, commit};
-}
-
-/** The `groupUpdatePolicy` request `committer` sends to set `policy` on a served group (scope `"plan"` or `"full"`). */
-export function policyCommitAgainst(served: ServedGroup, committer: string, policy: types.cloud.ContainerPolicy) {
-    const tree = {numLeaves: served.numLeaves, leafAssignment: served.leafAssignment, nodes: served.treeNodes, edges: served.treeEdges};
-    const commit = policyStatement(tree, (served.treeCommit?.seq ?? 0) + 1, served.keyVersion, committer, policy, {
-        groupId: served.id,
-        groupPubKey: served.groupPubKey,
-        rosterVersion: served.rosterVersion,
-        users: served.users,
-        managers: served.managers,
-        ...(served.creator ? {creator: served.creator} : {}),
-        ...(served.treeCommit ? {previous: served.treeCommit, date: Math.max(DateUtils.now(), served.treeCommit.date)} : {}),
-    });
-    return {id: served.id as types.group.GroupId, commit, expectedKeyVersion: served.keyVersion, expectedRosterVersion: served.rosterVersion};
 }
 
 /**
@@ -480,6 +445,6 @@ export function rungsFor(newKeyVersion: number, eraFloor: number): types.cloud.G
     return LadderMath.rungSpansFor(newKeyVersion, eraFloor).map(span => ({
         atKeyVersion: span.at,
         targetKeyVersion: span.target,
-        data: `rung:${span.at}->${span.target}` as types.core.UserKeyData,
+        data: Buffer.from(`rung:${span.at}->${span.target}`).toString("base64") as types.core.UserKeyData,
     }));
 }

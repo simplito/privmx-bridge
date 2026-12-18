@@ -410,9 +410,7 @@ export class InboxService extends BaseContainerService {
         if (!this.policy.canSendCustomNotification(user, context, this.withGroupMembership(inbox, user.userId, userGroupIds))) {
             throw new AppException("ACCESS_DENIED");
         }
-        if (users && users.some(element => !inbox.users.includes(element))) {
-            throw new AppException("USER_DOES_NOT_HAVE_ACCESS_TO_CONTAINER");
-        }
+        await this.assertCustomNotificationRecipients(inbox, users);
         this.inboxNotificationService.sendInboxCustomEvent(inbox, keyId, data, {id: user.userId, pub: user.userPubKey}, customChannelName, users);
         return inbox;
     }

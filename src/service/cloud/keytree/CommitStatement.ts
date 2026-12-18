@@ -35,9 +35,6 @@ export interface ExpectedStatement {
     groupPubKey: types.cloud.GroupPubKey;
     rosterVersion: number;
     rosterHash: Buffer;
-    /** `CommitStatement.policyHash` of the group's policy after the commit: the stored one, or the one a creation or
-     *  a policy commit carries. */
-    policyHash: Buffer;
     /** The tree after the commit: the statement's `treeHash` and each path entry's `subtreeHash` are read off it. */
     tree: HashableTree;
     committer: types.cloud.UserId;
@@ -46,8 +43,7 @@ export interface ExpectedStatement {
     committerSeat: number;
     /** The refreshed nodes as submitted in the transition, in submitted order. */
     path: {nodeIndex: number, generation: number, publicKey: types.core.EccPubKey}[];
-    addedUsers: types.cloud.UserId[];
-    addedManagers: types.cloud.UserId[];
+    added: types.cloud.UserId[];
     removed: types.cloud.UserId[];
 }
 
@@ -67,40 +63,34 @@ export class CommitStatement {
     /** Whether `date` is unacceptable for a statement extending one dated `notBefore`, at bridge time `now`.
      *  Dates never go back and are at most T behind the clock. Past `now + T` only a date equal to `notBefore` is
      *  taken, so a forward-dated statement cannot freeze the honest commits after it nor be moved further ahead. */
-    private static isBadDate(date: number, notBefore: number, now: number): boolean {
+    static isBadDate(date: number, notBefore: number, now: number): boolean {
         const tolerance = CommitStatement.DATE_TOLERANCE_MS;
         return !Number.isSafeInteger(date) || date < notBefore || date < now - tolerance || date > Math.max(now + tolerance, notBefore);
     }
     
-    static readonly OP_CODES: Record<types.cloud.GroupTreeCommitOp, number> = {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, policy: 6};
+    /** 6 and 7 were the signed `policy` and `roles` ops; they stay unused. */
+    static readonly OP_CODES: Record<types.cloud.GroupTreeCommitOp, number> = {create: 1, add: 2, remove: 3, selfUpdate: 4, rotate: 5, reseat: 8};
     
-    /** The rules a v3 group's statements sign, and what an absent, `inherit` or `default` value means for them.
-     *  Frozen with the format and deliberately NOT `DefaultContextPolicy`: the context only holds a veto. */
-    static readonly V3_POLICY_DEFAULTS = {
-        update: "manager",
-        rotateKeys: "manager",
-        updatePolicy: "manager",
-        ownerCanBeRemovedFromManagers: "yes",
-    } as const satisfies Record<string, types.cloud.PolicyEntry>;
-    
-    /** A signed rule of `policy`, verbatim, or its v3 default. */
-    static resolve(policy: types.cloud.ContainerPolicy|undefined, field: keyof typeof CommitStatement.V3_POLICY_DEFAULTS): types.cloud.PolicyEntry {
-        const value = policy?.[field];
-        return value === undefined || value === "inherit" || value === "default" ? CommitStatement.V3_POLICY_DEFAULTS[field] : value;
-    }
+    static readonly RULE_FIELDS = ["addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
+        "editPublicMeta", "editPrivateMeta"] as const;
     
     /**
-     * `PH`: what every statement signs of the group's policy, the four rules that govern commits and the creator the
-     * `owner` atom names. `H("pmx-group-policy\0" || lp(creator) || lp(update) || lp(rotateKeys) || lp(updatePolicy)
-     * || lp(ownerCanBeRemovedFromManagers))`. The rest of the policy is the bridge's alone and is not hashed.
+     * Whether `value` is a rules object: exactly the eight rules, each a valid value. A group stored before the rules
+     * format holds something else under `policy`; it is refused with `GROUP_RULES_UNSUPPORTED`.
      */
-    static policyHash(policy: types.cloud.ContainerPolicy|undefined, creator: types.cloud.UserId): Buffer {
-        const writer = new ByteWriter().tag("pmx-group-policy").lp(creator);
-        for (const field of ["update", "rotateKeys", "updatePolicy", "ownerCanBeRemovedFromManagers"] as const) {
-            writer.lp(CommitStatement.resolve(policy, field));
+    static isRules(value: unknown): value is types.cloud.GroupRules {
+        if (typeof value !== "object" || value === null || Object.keys(value).length !== CommitStatement.RULE_FIELDS.length) {
+            return false;
         }
-        return Crypto.sha256(writer.bytes());
+        const record = value as Record<string, unknown>;
+        return CommitStatement.RULE_FIELDS.every(field => record[field] === "managers" || record[field] === "members" || record[field] === "nobody");
     }
+    
+    /** The rules of a group created without any. */
+    static readonly DEFAULT_RULES: types.cloud.GroupRules = Object.freeze({
+        addMembers: "managers", removeMembers: "managers", replaceMemberKeys: "managers", changeRoles: "managers", changeRules: "managers",
+        changeVisibility: "managers", editPublicMeta: "managers", editPrivateMeta: "managers",
+    });
     
     /**
      * A group's id, derived rather than generated: lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`.
@@ -111,11 +101,12 @@ export class CommitStatement {
         return Crypto.sha256(new ByteWriter().tag("pmx-group-id").lp(contextId).lp(resourceId).bytes()).toString("hex") as types.group.GroupId;
     }
     
-    /** `SB` — the bytes the committer signs (the signature is over their SHA-256). */
+    /** `SB` — the bytes the committer signs (the signature is over their SHA-256). `-v2`: roles and rules left the
+     *  statement, so no v1 statement verifies as a v2 one. */
     static signedBytes(cs: Omit<types.cloud.GroupTreeCommitStatement, "signature">): Buffer {
         const prevDigest = Buffer.from(cs.prevDigest, "hex");
         const writer = new ByteWriter()
-            .tag("pmx-tree-commit")
+            .tag("pmx-tree-commit-v2")
             .lp(cs.groupId)
             .u32(cs.treeVersion)
             .u64(cs.seq)
@@ -128,7 +119,6 @@ export class CommitStatement {
             .u64(cs.rosterVersion)
             .raw(Buffer.from(cs.rosterHash, "hex"))
             .raw(Buffer.from(cs.treeHash, "hex"))
-            .raw(Buffer.from(cs.policyHash, "hex"))
             .lp(cs.committer)
             .lp(cs.committerPubKey)
             .u32(cs.committerSeat)
@@ -136,7 +126,7 @@ export class CommitStatement {
         for (const entry of cs.path) {
             writer.u32(entry.nodeIndex).u32(entry.generation).lp(entry.publicKey).raw(Buffer.from(entry.subtreeHash, "hex"));
         }
-        for (const list of [cs.addedUsers, cs.addedManagers, cs.removed]) {
+        for (const list of [cs.added, cs.removed]) {
             writer.u32(list.length);
             list.forEach(userId => writer.lp(userId));
         }
@@ -160,16 +150,24 @@ export class CommitStatement {
      * 27 (native) or 27..30 (web).
      */
     static verifySignature(cs: types.cloud.GroupTreeCommitStatement): boolean {
+        return CommitStatement.verifyCompact(cs.committerPubKey, cs.signature, CommitStatement.signedBytes(cs));
+    }
+    
+    /** A compact signature over sha256(bytes) whose header byte is one the native Endpoint verifies; shared with spaces. */
+    static verifyCompact(pubKey: string, signature: string, bytes: Buffer): boolean {
         try {
-            const key = publicVerifyKeyFromBase58(cs.committerPubKey);
+            const key = publicVerifyKeyFromBase58(pubKey as types.core.EccPubKey);
             if (!key) {
                 return false;
             }
-            const signature = Buffer.from(cs.signature, "base64");
-            if (key.algorithm === "secp256k1" && (signature[0] < 27 || signature[0] > 42)) {
+            const raw = Buffer.from(signature, "base64");
+            // Both secp flavours, not the bare one alone: an identity signs with secp256k1 whether or not it
+            // carries an X25519 half, and only a compact ECDSA signature has a recovery header to check.
+            const compactEcdsa = key.algorithm === "secp256k1" || key.algorithm === "secp256k1x25519";
+            if (compactEcdsa && (raw[0] < 27 || raw[0] > 42)) {
                 return false;
             }
-            return verifySignature(key, signature, Crypto.sha256(CommitStatement.signedBytes(cs)));
+            return verifySignature(key, raw, Crypto.sha256(bytes));
         }
         catch {
             return false;
@@ -198,14 +196,7 @@ export class CommitStatement {
         if (!CommitStatement.isHash(cs.rosterHash) || cs.rosterHash !== expected.rosterHash.toString("hex")) {
             bad("rosterHash");
         }
-        if (!CommitStatement.isHash(cs.policyHash) || cs.policyHash !== expected.policyHash.toString("hex")) {
-            bad("policyHash");
-        }
-        // The policy object travels with exactly the ops that set it; anywhere else it would be served as if signed.
-        if ((cs.policy !== undefined) !== (expected.op === "create" || expected.op === "policy")) {
-            bad("policy");
-        }
-        for (const field of ["addedUsers", "addedManagers", "removed"] as const) {
+        for (const field of ["added", "removed"] as const) {
             if (!CommitStatement.sameList(cs[field], TreeHash.sortedUnique(expected[field]))) {
                 bad(field);
             }
@@ -241,7 +232,7 @@ export class CommitStatement {
      */
     static checkStoredState(
         group: {treeCommitSeq?: number, keyVersion: number, groupPubKey: types.cloud.GroupPubKey, rosterVersion: number,
-            users: string[], managers: string[], creator: types.cloud.UserId, policy?: types.cloud.ContainerPolicy},
+            users: string[], managers: string[]},
         tree: types.cloud.GroupTreeState,
         statements: Map<number, types.cloud.GroupTreeCommitStatement>,
     ): string[] {
@@ -254,11 +245,8 @@ export class CommitStatement {
         if (latest.treeHash !== TreeHash.treeHash(TreeHash.of(tree), hashes).toString("hex")) {
             problems.push("the tree does not hash to the latest statement's treeHash");
         }
-        if (latest.rosterHash !== TreeHash.rosterHash(group.users, group.managers).toString("hex")) {
-            problems.push("the roster does not hash to the latest statement's rosterHash");
-        }
-        if (latest.policyHash !== CommitStatement.policyHash(group.policy ?? {}, group.creator).toString("hex")) {
-            problems.push("the stored policy does not hash to the latest statement's policyHash");
+        if (latest.rosterHash !== TreeHash.rosterHash([...group.users, ...group.managers]).toString("hex")) {
+            problems.push("the members do not hash to the latest statement's rosterHash");
         }
         if (latest.keyVersion !== group.keyVersion || latest.groupPubKey !== group.groupPubKey || latest.rosterVersion !== group.rosterVersion) {
             problems.push("the latest statement names another epoch, grant key or roster version");
