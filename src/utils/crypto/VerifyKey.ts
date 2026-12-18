@@ -27,7 +27,25 @@ import { Utils } from "../Utils";
  * Adding an algorithm is one row in `TAGGED_ALGORITHMS` plus one branch in `verifySignature`.
  */
 export type VerifyKey =
+    /**
+     * A bare secp256k1 point.
+     *
+     * **A session key, not a user identity.** It is what `ecdhe`/`ecdhex` and the key- and
+     * session-login paths produce, and those sign and verify with nothing else. A *user* key is
+     * `secp256k1x25519` below: since 3.0.0 an identity must carry an agreement half, which a
+     * handshake key has no use for and does not have.
+     */
     | {algorithm: "secp256k1", ecc: elliptic.ec.KeyPair}
+    /**
+     * An identity that signs with secp256k1 and agrees keys with X25519, carried as one key:
+     * `raw` is `secp256k1 compressed point (33) || x25519(32)`, and `ecc` is that point parsed.
+     *
+     * It is two keys for the same reason `ed25519x25519` is. A client wraps a container key to a
+     * member by encapsulating to their public key, and secp256k1 cannot be encapsulated to —
+     * OpenSSL's DHKEM covers P-256/P-384/P-521/X25519/X448 and not this curve. So a secp256k1
+     * identity carries an X25519 half as well. The bridge only ever verifies with the signing half.
+     */
+    | {algorithm: "secp256k1x25519", ecc: elliptic.ec.KeyPair, raw: Buffer}
     | {algorithm: "ed25519", raw: Buffer}
     /**
      * An identity that signs with Ed25519 and agrees keys with X25519, carried as one key:
@@ -80,19 +98,34 @@ const ED25519_SIGNATURE_LENGTH = 64;
 const SECP256K1_SIGNATURE_LENGTH = 65;
 
 export const ED25519_TAG = 0x80;
-/** secp256k1 as a 33-byte compressed point — the same bytes the untagged encoding carried, behind a tag. */
+/**
+ * A bare secp256k1 point — a **session** key, not a user identity.
+ *
+ * It kept its tag because the login and handshake paths still produce exactly this and nothing else
+ * (`KeyLoginService`, `SessionLoginService`, `genKeyPair`). What changed at 3.0.0 is what a *user*
+ * is: an identity now carries an X25519 agreement half and is tagged 0x84, because a container key
+ * reaches a member by a wrap that encapsulates and secp256k1 cannot be encapsulated to.
+ *
+ * That leaves a gap worth closing separately: nothing here stops a client registering a 0x81 key as
+ * a context user, and no other client could then wrap a container key to them. The check belongs in
+ * the context-user path rather than in this table, which also serves session keys.
+ */
 export const SECP256K1_TAG = 0x81;
 /** Ed25519 signing half followed by X25519 agreement half, 32 bytes each. */
 export const ED25519_X25519_TAG = 0x82;
 /** Ed25519 signing half, X25519 agreement half, ML-KEM-768 encapsulation half: 32 + 32 + 1184. */
 export const ED25519_X25519_MLKEM768_TAG = 0x83;
+/** secp256k1 compressed point followed by X25519 agreement half: 33 + 32. */
+export const SECP256K1_X25519_TAG = 0x84;
 const ED25519_PUBLIC_LENGTH = 32;
+const SECP256K1_POINT_LENGTH = 33;
 
 const TAGGED_ALGORITHMS: TaggedAlgorithmSpec[] = [
     {algorithm: "ed25519", tag: ED25519_TAG, publicKeyLength: 32},
-    {algorithm: "secp256k1", tag: SECP256K1_TAG, publicKeyLength: 33},
+    {algorithm: "secp256k1", tag: SECP256K1_TAG, publicKeyLength: SECP256K1_POINT_LENGTH},
     {algorithm: "ed25519x25519", tag: ED25519_X25519_TAG, publicKeyLength: 64},
     {algorithm: "ed25519x25519mlkem768", tag: ED25519_X25519_MLKEM768_TAG, publicKeyLength: 1248},
+    {algorithm: "secp256k1x25519", tag: SECP256K1_X25519_TAG, publicKeyLength: SECP256K1_POINT_LENGTH + 32},
 ];
 
 /**
@@ -122,6 +155,13 @@ export function publicVerifyKeyFromBase58(key: types.core.EccPubKey): VerifyKey|
             // Guarded: elliptic throws when the bytes are not a point on the curve.
             const ecc = Utils.try(() => elliptic.ec("secp256k1").keyFromPublic(raw.toString("hex"), "hex"));
             return ecc.success === true ? {algorithm: "secp256k1", ecc: ecc.result} : null;
+        }
+        case "secp256k1x25519": {
+            // Only the signing half is a curve point; the X25519 half that follows it is carried
+            // along. Guarded in the same way.
+            const point = raw.subarray(0, SECP256K1_POINT_LENGTH);
+            const ecc = Utils.try(() => elliptic.ec("secp256k1").keyFromPublic(point.toString("hex"), "hex"));
+            return ecc.success === true ? {algorithm: "secp256k1x25519", ecc: ecc.result, raw} : null;
         }
         default: {
             // Exhaustive by construction: `spec.algorithm` is a `VerifyKeyAlgorithm`, so a new row in
@@ -218,6 +258,10 @@ export function verifySignature(key: VerifyKey, signature: Buffer, message: Buff
     const verified = Utils.try(() => {
         switch (key.algorithm) {
             case "secp256k1":
+            case "secp256k1x25519":
+                // One branch, because only the signing half ever verifies and both carry it parsed
+                // in `ecc`. The X25519 half of an identity takes no part here — the bridge never
+                // agrees or encapsulates a key.
                 return signature.length === SECP256K1_SIGNATURE_LENGTH &&
                     ECUtils.verifySignature(key.ecc, signature, message);
             case "ed25519":
